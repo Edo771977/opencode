@@ -228,6 +228,7 @@ export function DialogSessionList() {
       skipFilter={true}
       current={currentSessionID()}
       focusCurrent={false}
+      preserveSelection
       onFilter={(query) => {
         setFilter(query)
         setSearch(query)
@@ -300,10 +301,10 @@ export function DialogSessionList() {
         {
           command: "session.rename",
           title: "rename",
-          // The list shows a grouped title without its group, so renaming starts from the stored title.
-          onTrigger: (option: { value: string; title: string }) => {
-            const session = sessions().find((item) => item.id === option.value)
-            DialogSessionRename.show(dialog, option.value, session ? withTimestampedFallback(session) : option.title)
+          onTrigger: (option: { value: string }) => {
+            // The row title may be the delete confirmation prompt, so prefill from the session itself.
+            const session = sessions().find((session) => session.id === option.value)
+            DialogSessionRename.show(dialog, option.value, session && withTimestampedFallback(session))
           },
         },
       ]}
