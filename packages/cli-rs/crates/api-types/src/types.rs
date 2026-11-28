@@ -365,6 +365,12 @@ pub struct AgentInfo {
     pub color: Option<AgentColor>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub steps: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub small: Option<bool>,
+    #[serde(default, serialize_with = "crate::ser::option_number", skip_serializing_if = "Option::is_none")]
+    pub budget: Option<f64>,
+    #[serde(default, serialize_with = "crate::ser::option_number", skip_serializing_if = "Option::is_none")]
+    pub budget_stop: Option<f64>,
     pub permissions: PermissionRuleset,
 }
 
@@ -12495,6 +12501,12 @@ pub struct ConfigEntryDocumentInfoAgentsValue {
     pub color: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub steps: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub small: Option<bool>,
+    #[serde(default, serialize_with = "crate::ser::option_number", skip_serializing_if = "Option::is_none")]
+    pub budget: Option<f64>,
+    #[serde(default, serialize_with = "crate::ser::option_number", skip_serializing_if = "Option::is_none")]
+    pub budget_stop: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub disabled: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

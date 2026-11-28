@@ -1671,6 +1671,9 @@ export type AgentInfo = {
     hidden: boolean,
     color: AgentColor?,
     steps: number?,
+    small: boolean?,
+    budget: number?,
+    budget_stop: number?,
     permissions: PermissionRuleset,
 }
 
@@ -1876,6 +1879,9 @@ export type ConfigAgentEncoded = {
     hidden: boolean?,
     color: string?,
     steps: number?,
+    small: boolean?,
+    budget: number?,
+    budget_stop: number?,
     disabled: boolean?,
     permissions: PermissionRuleset?,
 }
