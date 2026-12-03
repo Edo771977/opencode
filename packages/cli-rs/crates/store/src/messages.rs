@@ -880,6 +880,7 @@ impl State {
                 status: tag::Running,
                 input: data.input.clone(),
                 metadata: Default::default(),
+                data: None,
             });
         });
     }
