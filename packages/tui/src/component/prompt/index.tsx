@@ -33,7 +33,13 @@ import { promptOffsetIndex } from "../../prompt/display"
 import { applyListAction, cleanupForSubmit, handleBackspace, handleNewline } from "../list-continuation"
 import { createStore, produce, unwrap } from "solid-js/store"
 import { emptyPrompt, usePromptHistory, type ChipData, type PromptInfo, type PromptPartRef } from "../../prompt/history"
-import { appendToSessionPrompt, registerComposer, saveDraft, takeDraft } from "./draft-stash"
+import {
+  appendToSessionPrompt,
+  forgetRestoredSessionPrompt,
+  registerComposer,
+  saveDraft,
+  takeDraft,
+} from "./draft-stash"
 import { usePromptRestore } from "../../prompt/restore"
 import { Skill } from "@opencode/schema/skill"
 import { computePromptTraits } from "../../prompt/traits"
@@ -421,7 +427,7 @@ export function Prompt(props: PromptProps) {
     // Nothing of an answer is lost and the prompt is back in the composer, so drop it for good instead of leaving a
     // "reverted" notice to redo from.
     await client.api.session.revert.commit({ sessionID })
-    appendToSessionPrompt(sessionID, restored, renderer.widthMethod)
+    appendToSessionPrompt(sessionID, restored, renderer.widthMethod, { redoable: false })
   }
 
   const imageAttachments = createMemo(() =>
@@ -735,6 +741,7 @@ export function Prompt(props: PromptProps) {
   }
 
   function resetComposer() {
+    forgetRestoredSessionPrompt(stashSessionID)
     history.reset()
     input.extmarks.clear()
     setStore("prompt", emptyPrompt())

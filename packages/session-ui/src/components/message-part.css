@@ -596,7 +596,7 @@
     }
 
     /* Pulls the glyph toward the reply's text edge. */
-    [data-component="tooltip-v2-trigger"]:first-child {
+    > [data-component="tooltip-v2-trigger"]:first-child {
       margin-inline-start: -2px;
     }
   }
@@ -645,11 +645,6 @@
     flex: none;
   }
 
-  [data-slot="text-part-copy-wrapper"][data-interrupted] {
-    width: 100%;
-    justify-content: flex-end;
-  }
-
   :root[data-motion="reduce"] & [data-slot="text-part-copy-wrapper"] {
     transition: none;
   }
@@ -663,6 +658,10 @@
       }
     }
   }
+}
+
+[data-slot="text-part-time-tooltip-muted"] {
+  color: var(--v2-text-text-faint);
 }
 
 [data-timeline-row="AssistantPart"][data-timeline-spacing="content"] [data-component="text-part"] {
@@ -1666,6 +1665,14 @@
     align-items: center;
   }
 
+  /* The resource list scrolls within 240px, or less when the header and footer leave less room, so every resource can be reviewed. */
+  [data-slot="permission-row"][data-variant="patterns"] {
+    grid-template-rows: minmax(0, 1fr);
+    align-items: stretch;
+    flex: 0 1 auto;
+    min-height: 0;
+  }
+
   [data-slot="permission-icon"] {
     display: inline-flex;
     align-items: center;
@@ -1738,6 +1745,7 @@
     padding: 1px 0 8px;
     flex: 1;
     min-height: 0;
+    max-height: 240px;
     overflow-y: auto;
     scrollbar-width: none;
     -ms-overflow-style: none;
@@ -2154,11 +2162,6 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-
-  [data-slot="user-message-quote-reference-detail"] {
-    flex: none;
-    color: var(--v2-text-text-faint);
-  }
 }
 
 /* Only delivery animates. A steer can render once before its admission marks it pending, and must not fade from the
@@ -2180,7 +2183,8 @@
    above and below, taken back by margins of the same size. An open row keeps its header's room above its content.
    A subagent's card is a block as tall as its own surface, so it keeps its height. */
 [data-timeline-row="AssistantPart"]:not([data-timeline="next"]) {
-  [data-component="collapsible"] > [data-slot="collapsible-trigger"]:not(:has([data-component="task-tool-card"])) {
+  [data-component="collapsible"]
+    > [data-slot="collapsible-trigger"]:not(:where(:has([data-component="task-tool-card"]))) {
     box-sizing: border-box;
     height: calc(var(--line-height-compact) + 12px);
     padding-block: 6px;
@@ -2189,6 +2193,13 @@
 
   [data-component="collapsible"] > [data-slot="collapsible-trigger"]:is([aria-expanded="true"], [data-locked]) {
     margin-bottom: 0;
+  }
+
+  /* An error card's own 24px trigger would leave less room than its text inside the 28px click area and clip it. */
+  [data-component="card"][data-kind="tool-error-card"]
+    > [data-component="collapsible"].tool-collapsible
+    > [data-slot="collapsible-trigger"] {
+    height: calc(var(--line-height-compact) + 12px);
   }
 
   /* An open group's header stands as far above its first item as blocks stand apart. */

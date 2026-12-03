@@ -1,16 +1,6 @@
 import { describe, expect } from "bun:test"
 import { Effect, Layer } from "effect"
-import {
-  ai,
-  DecisionClient,
-  type DecisionModel,
-  EmbeddingClient,
-  type EmbeddingModel,
-  ImageClient,
-  type ImageModel,
-  VideoClient,
-  type VideoModel,
-} from "../../src/effect.js"
+import { AI, ai, type DecisionModel, type EmbeddingModel, type ImageModel, type VideoModel } from "../../src/effect.js"
 import { it } from "../lib/effect.js"
 import { dynamicResponse, observe, type Call } from "../lib/http.js"
 
@@ -25,7 +15,7 @@ const sentImage = (model: ImageModel) =>
     const calls: Array<Call> = []
     yield* ai.image
       .generate({ model, prompt: "A red circle" })
-      .pipe(Effect.exit, Effect.provide(ImageClient.layer.pipe(Layer.provide(record(calls)))))
+      .pipe(Effect.exit, Effect.provide(AI.layer.pipe(Layer.provide(record(calls)))))
     return calls
   })
 
@@ -34,7 +24,7 @@ const sentVideo = (model: VideoModel) =>
     const calls: Array<Call> = []
     yield* ai.video
       .start({ model, prompt: "A red circle" })
-      .pipe(Effect.exit, Effect.provide(VideoClient.layer.pipe(Layer.provide(record(calls)))))
+      .pipe(Effect.exit, Effect.provide(AI.layer.pipe(Layer.provide(record(calls)))))
     return calls
   })
 
@@ -47,7 +37,7 @@ const sentDecision = (model: DecisionModel) =>
         input: [{ type: "text", text: "The sky is red." }],
         questions: [{ name: "red", type: "predicate", instructions: "Is the sky red?" }],
       })
-      .pipe(Effect.exit, Effect.provide(DecisionClient.layer.pipe(Layer.provide(record(calls)))))
+      .pipe(Effect.exit, Effect.provide(AI.layer.pipe(Layer.provide(record(calls)))))
     return calls
   })
 
@@ -56,7 +46,7 @@ const sentEmbedding = (model: EmbeddingModel) =>
     const calls: Array<Call> = []
     yield* ai.embedding
       .generate({ model, values: ["The sky is red."] })
-      .pipe(Effect.exit, Effect.provide(EmbeddingClient.layer.pipe(Layer.provide(record(calls)))))
+      .pipe(Effect.exit, Effect.provide(AI.layer.pipe(Layer.provide(record(calls)))))
     return calls
   })
 
@@ -543,12 +533,12 @@ const videos: ReadonlyArray<Case<VideoModel>> = [
     auth: ["authorization", "Bearer minimax-key"],
   },
   {
-    name: "minimax (minimax-cn, Hailuo)",
+    name: "minimax (minimax-cn)",
     load: async () => {
       const { model } = await import("@opencode/ai/providers/minimax/videos")
-      return model("MiniMax-Hailuo-2.3", { ...shared, apiKey: "minimax-key", baseURL: "https://api.minimax.cn" })
+      return model("MiniMax-H3", { ...shared, apiKey: "minimax-key", baseURL: "https://api.minimax.cn" })
     },
-    url: "https://api.minimax.cn/v1/video_generation",
+    url: "https://api.minimax.cn/v2/video_generation",
     auth: ["authorization", "Bearer minimax-key"],
   },
   {
