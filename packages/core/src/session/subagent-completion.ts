@@ -118,5 +118,5 @@ export const deliver = Effect.fnUntraced(function* <E>(
     ),
     metadata: { source: "subagent", childID: recovery.childSessionID, agent: recovery.agent, state: status },
   })
-  if (input.notificationID) yield* jobs.completeBackground(input.notificationID)
+  if (input.notificationID) yield* jobs.completeBackground(input.notificationID, recovery.parentSessionID)
 })
