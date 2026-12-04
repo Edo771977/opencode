@@ -45,11 +45,18 @@ const model = SessionRunnerModel.node.replace(
     select: (session) => Effect.fail(new SessionRunnerModel.ModelNotSelectedError({ sessionID: session.id })),
     resolve: () =>
       Effect.succeed(
-        SessionRunnerModel.resolved(LanguageModel.make({ id: "restart", provider: "test", route: OpenAIChat.route }), {
-          capabilities: { tools: true, input: ["text"], output: ["text"] },
-          cost: [],
-          limit: { context: 200_000, output: 32_000 },
-        }),
+        SessionRunnerModel.resolved(
+          LanguageModel.make({
+            id: "restart",
+            provider: "test",
+            api: OpenAIChat.api.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
+          }),
+          {
+            capabilities: { tools: true, input: ["text"], output: ["text"] },
+            cost: [],
+            limit: { context: 200_000, output: 32_000 },
+          },
+        ),
       ),
   }),
 )
@@ -130,7 +137,7 @@ const makeWorld = (fullCodemode = true) =>
 const world = makeWorld()
 
 // A durable tool whose work outlives the process: `start` saves a token, and `wait` in any process settles on it.
-const fake = () => {
+const fake = (fails = false) => {
   const starts: string[] = []
   const waits: unknown[] = []
   const cancels: unknown[] = []
@@ -155,6 +162,7 @@ const fake = () => {
               wait: (data) =>
                 Effect.sync(() => waits.push(data)).pipe(
                   Effect.andThen(Deferred.await(gate)),
+                  Effect.andThen(fails ? Effect.die("wait failed") : Effect.void),
                   Effect.as({ content: `waited on ${data.token}` }),
                 ),
               cancel: (data) => Effect.sync(() => void cancels.push(data)),
@@ -517,4 +525,36 @@ describe("durable tool calls across a graceful restart", () => {
       }),
     )
   })
+
+  // Only an interrupt leaves a saved call for the next server: work whose wait failed, or that the user stopped, is
+  // cancelled even while the server hands off.
+  for (const ending of ["its wait fails", "the user stops it"] as const)
+    it.live(`cancels a saved durable call when ${ending} during a handoff`, () =>
+      Effect.gen(function* () {
+        const { llm, project, boot } = yield* world
+        const tool = fake(ending === "its wait fails")
+        let turns = 0
+        yield* llm.serve((request) =>
+          request.tools.some((item) => item.name === "fake_durable") && turns++ === 0
+            ? TestLLM.toolCall("call-durable", "fake_durable", {})
+            : TestLLM.text("Done", "done"),
+        )
+        const gate = yield* Deferred.make<void>()
+        const one = yield* boot(tool, { directory: AbsolutePath.make(project) }, gate)
+        yield* Effect.addFinalizer(() => Scope.close(one.scope, Exit.void))
+        const sessions = Context.get(one.app, Session.Service)
+        const session = yield* create(sessions, project)
+        yield* sessions.prompt({ sessionID: session.id, text: "run it" })
+        yield* until(() => tool.waits.length === 1)
+        expect(yield* toolParts(sessions, session.id)).toMatchObject([
+          { id: "call-durable", state: { status: "running", data: { token: "work-1" } } },
+        ])
+
+        expect(yield* Context.get(one.app, PersistentPty.Service).handoff()).not.toBeNull()
+        if (ending === "its wait fails") yield* Deferred.succeed(gate, undefined)
+        else yield* sessions.interrupt(session.id)
+        yield* until(() => tool.cancels.length > 0)
+        expect(tool.cancels).toEqual([{ token: "work-1" }])
+      }),
+    )
 })
