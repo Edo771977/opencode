@@ -20,16 +20,15 @@ const base = await resolveBase(process.argv.slice(2).find((arg) => !arg.startsWi
 // change, even though the merge adds or edits it.
 const upstream = process.env.LINT_UPSTREAM
 const own = upstream
-  ? new Set((await $`git diff --name-only --diff-filter=ACMR ${upstream} ${committed ? ["HEAD"] : []}`.text()).split("
-"))
+  ? new Set(
+      (await $`git diff --name-only --diff-filter=ACMR ${upstream} ${committed ? ["HEAD"] : []}`.text()).split("\n"),
+    )
   : undefined
 // -M100% reports only exact moves as renames, so a moved file is linted only once its content changes.
 const tracked = (await $`git diff --name-only -M100% --diff-filter=ACM ${base} ${committed ? ["HEAD"] : []}`.text())
-  .split("
-")
+  .split("\n")
   .filter((file) => own?.has(file) ?? true)
-const untracked = committed ? [] : (await $`git ls-files --others --exclude-standard`.text()).split("
-")
+const untracked = committed ? [] : (await $`git ls-files --others --exclude-standard`.text()).split("\n")
 // The packages .oxlintrc.json applies the anti-slop rules to.
 const packages = [
   "packages/app/",
