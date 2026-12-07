@@ -193,7 +193,9 @@ const connectOpenAI = (handler: Handler) =>
     }).pipe(
       Effect.filterOrFail((ready) => ready),
       Effect.retry(Schedule.spaced("10 millis")),
-      Effect.timeout("2 seconds"),
+      // The first test in this group pays the cold load of the OpenAI plugin, which takes over 2s on a busy
+      // GitHub-hosted runner.
+      Effect.timeout("6 seconds"),
     )
     return yield* Effect.promise(() =>
       handler(
@@ -443,30 +445,36 @@ it.live("returns 404 when a previously readable file is deleted", () =>
   ).pipe(Effect.scoped),
 )
 
-it.live("cancels a stale OpenAI OAuth callback server before falling back", () =>
-  Effect.gen(function* () {
-    const requests = yield* occupy(1455, true)
-    const handler = yield* isolated
-    const response = yield* connectOpenAI(handler)
+it.live(
+  "cancels a stale OpenAI OAuth callback server before falling back",
+  () =>
+    Effect.gen(function* () {
+      const requests = yield* occupy(1455, true)
+      const handler = yield* isolated
+      const response = yield* connectOpenAI(handler)
 
-    expect(response.status).toBe(200)
-    expect(requests).toContain("/cancel")
-    const body = (yield* Effect.promise(() => response.json())) as { data: { url: string } }
-    expect(new URL(body.data.url).searchParams.get("redirect_uri")).toBe("http://localhost:1455/auth/callback")
-  }),
+      expect(response.status).toBe(200)
+      expect(requests).toContain("/cancel")
+      const body = (yield* Effect.promise(() => response.json())) as { data: { url: string } }
+      expect(new URL(body.data.url).searchParams.get("redirect_uri")).toBe("http://localhost:1455/auth/callback")
+    }),
+  { timeout: 10_000 },
 )
 
-it.live("falls back to port 1457 when OpenAI OAuth port 1455 remains busy", () =>
-  Effect.gen(function* () {
-    const requests = yield* occupy(1455)
-    const handler = yield* isolated
-    const response = yield* connectOpenAI(handler)
+it.live(
+  "falls back to port 1457 when OpenAI OAuth port 1455 remains busy",
+  () =>
+    Effect.gen(function* () {
+      const requests = yield* occupy(1455)
+      const handler = yield* isolated
+      const response = yield* connectOpenAI(handler)
 
-    expect(response.status).toBe(200)
-    expect(requests).toContain("/cancel")
-    const body = (yield* Effect.promise(() => response.json())) as { data: { url: string } }
-    expect(new URL(body.data.url).searchParams.get("redirect_uri")).toBe("http://localhost:1457/auth/callback")
-  }),
+      expect(response.status).toBe(200)
+      expect(requests).toContain("/cancel")
+      const body = (yield* Effect.promise(() => response.json())) as { data: { url: string } }
+      expect(new URL(body.data.url).searchParams.get("redirect_uri")).toBe("http://localhost:1457/auth/callback")
+    }),
+  { timeout: 10_000 },
 )
 
 it.live(
