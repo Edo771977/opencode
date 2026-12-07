@@ -1036,9 +1036,17 @@ describe("execute as a durable tool", () => {
         ),
       )
       await first.called
-      // The script no longer holds the response; a handoff must not let its host body block the save.
-      expect(await run(CodeModeTool.suspendAll, store)).toBe(true)
-      expect(Option.isSome(await run(store.read(data.runID), store))).toBe(true)
+      // The script no longer holds the response; a handoff must not let its host body block the save. Bun's collector
+      // scans the stack conservatively, so one collection can miss the dropped response on a busy runner; a later
+      // handoff pass collects again.
+      const saved = async (attempt: number): Promise<boolean> => {
+        expect(await run(CodeModeTool.suspendAll, store)).toBe(true)
+        if (Option.isSome(await run(store.read(data.runID), store))) return true
+        if (attempt >= 5) return false
+        await Bun.sleep(50)
+        return saved(attempt + 1)
+      }
+      expect(await saved(1)).toBe(true)
       const resumed = await run(
         executeTool(registration("slow", idempotent(unreached)), first.runner, true).phases.wait(data, context),
         store,
