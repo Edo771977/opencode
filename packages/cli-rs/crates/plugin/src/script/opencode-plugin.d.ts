@@ -1164,6 +1164,7 @@ declare module "opencode:plugin" {
     lastRunAt?: number
     lastOutcome?: AutomationOutcome
     lastOutput?: string
+    running?: boolean
     state?: unknown
     time: {
       created: number
@@ -1450,8 +1451,8 @@ declare module "opencode:plugin" {
       media_blob?: boolean
       artifacts?: boolean
       console_watches?: boolean
-      model_speeds?: boolean
       full_codemode?: boolean
+      codemode_repl?: boolean
       codemode_agents?: boolean
       machines?: boolean
       home_memory?: boolean
@@ -1462,6 +1463,7 @@ declare module "opencode:plugin" {
       sqlite_fts?: boolean
       google_ai_plan?: boolean
       browser_stream_tunnel?: boolean
+      rich_media?: boolean
       video_generate?: boolean | {
         model?: ConfigModelShort | {
           providerID: string
@@ -1479,6 +1481,7 @@ declare module "opencode:plugin" {
       }
       subagent_depth?: number
       location_idle_timeout?: string | false
+      machine_relays?: string[] | false
       policies?: Array<{
         action: "provider.use" | "tool.use" | "experimental.tool.auto" | "experimental.permission.save" | "integration.connect" | "integration.use" | "mcp.use" | "skill.use" | "plugin.use" | "websearch.use"
         resource: string
@@ -2382,6 +2385,16 @@ declare module "opencode:plugin" {
 
   export type LocationShutdown = _Event1<"location.shutdown", unknown>
 
+  export type MachineFileEntry = {
+    path: string
+    type: "file" | "directory"
+  }
+
+  export type MachineFileTicket = {
+    url: string
+    expires?: number | null
+  }
+
   export type MachineInfo = {
     id: string
     status: MachineStatus
@@ -2393,6 +2406,7 @@ declare module "opencode:plugin" {
     expires: number
     reach: Array<MachineReach | {
       type: "iroh"
+      relays?: string[]
     }>
   }
 
@@ -2604,9 +2618,6 @@ declare module "opencode:plugin" {
     body?: Record<string, unknown>
     capabilities: ModelCapabilities
     variants: ModelVariant[]
-    experimental?: {
-      speed?: ModelSpeed
-    }
     time: {
       released: number
     }
@@ -2633,12 +2644,6 @@ declare module "opencode:plugin" {
   }
 
   export type ModelSettings = Record<string, unknown>
-
-  export type ModelSpeed = {
-    base: string
-    id: string
-    faster: boolean
-  }
 
   export type ModelType = "chat" | "decision" | "image" | "video" | "realtime" | "embedding" | "transcription" | string
 
@@ -4708,6 +4713,7 @@ declare module "opencode:plugin" {
         }) => Promise<BlobInfo>
         list: (input?: {
           sessionID?: string
+          mime?: string
           limit?: number
           cursor?: string
         }) => Promise<BlobListResponse>
@@ -4821,6 +4827,18 @@ declare module "opencode:plugin" {
           reach: MachineReach[]
           replace?: boolean | null
         }) => Promise<MachineInvite>
+        file: {
+          list: (input: {
+            path: string
+          }) => Promise<MachineFileEntry[]>
+          read: (input: {
+            path: string
+            ticket?: string
+          }) => Promise<string>
+          ticket: (input: {
+            path: string
+          }) => Promise<MachineFileTicket>
+        }
         list: (input?: {}) => Promise<MachineInfo[]>
         remove: (input: {
           name: string

@@ -1,8 +1,9 @@
 {
   "$schema": "https://json.schemastore.org/package.json",
-  "version": "2.4.4",
+  "version": "2.4.5",
   "name": "@opencode/ai",
   "type": "module",
+  "sideEffects": false,
   "license": "MIT",
   "scripts": {
     "setup:recording-env": "bun run script/setup-recording-env.ts",

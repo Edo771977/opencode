@@ -1,7 +1,7 @@
 import { Effect, Schema } from "effect"
 import type { HttpClientResponse } from "effect/http"
 import { Api } from "../api.js"
-import { ImageModel, ImageResponse, type ImageRequest } from "../image.js"
+import { type ImageModel, ImageResponse, type ImageRequest } from "../image.js"
 import { Media } from "../media.js"
 import { MediaProtocol } from "../route/media-protocol.js"
 import { mergeJsonRecords, type OpenString } from "../schema/index.js"
@@ -81,7 +81,7 @@ const fromRequest = Effect.fn("XAIImages.fromRequest")(function* (request: Reque
         aspect_ratio: request.aspect,
         resolution: resolution(request),
       },
-      nativeOptions(request.providerOptions),
+      nativeOptions(request.native),
       request.http?.body,
     ) ?? {},
   )
@@ -100,18 +100,19 @@ const decodeResponse = Effect.fn("XAIImages.decodeResponse")(function* (
   const decoded = output.value
   const images = yield* Effect.forEach(decoded.data, (item, index) =>
     MediaInput.imageOutput(output.invalid, `${route.name} result ${index}`, item, item.mime_type ?? undefined, {
-      providerMetadata:
+      native:
         item.revised_prompt === undefined || item.revised_prompt === null
           ? undefined
           : { xai: { revisedPrompt: item.revised_prompt } },
     }),
   )
   if (images.length === 0) return yield* output.invalid(`${route.name} returned no images`)
-  // xAI reports a USD cost (`cost_in_usd_ticks`) rather than tokens, seconds, or credits; the raw record stays in
-  // provider metadata.
+  // xAI reports a USD cost (`cost_in_usd_ticks`) rather than tokens or seconds; the raw record stays in provider
+  // metadata.
   return new ImageResponse({
     images,
-    providerMetadata: decoded.usage === undefined ? undefined : { xai: { usage: decoded.usage } },
+    usage: ProviderShared.xaiUsage(decoded.usage),
+    native: decoded.usage === undefined ? undefined : { xai: { usage: decoded.usage } },
   })
 })
 

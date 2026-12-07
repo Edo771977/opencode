@@ -10,7 +10,7 @@ import { Auth } from "../route/auth.js"
 import { Endpoint } from "../route/endpoint.js"
 import { mergeRequestOptions, ProviderConfigurationError, ProviderID } from "../schema/index.js"
 import { statelessResponses } from "./open-responses-options.js"
-import { openAIDefaultOptions, type OpenAIProviderOptionsInput } from "./openai-options.js"
+import { openAIDefaultOptions, type OpenAINativeOptionsInput } from "./openai-options.js"
 
 const RESPONSES_WEBSOCKET_ROTATE_AFTER_MS = 55 * 60 * 1000
 
@@ -43,7 +43,7 @@ const responses = Api.http({
   }),
 })
 
-const options = (modelID: string) => ({ providerOptions: openAIDefaultOptions(modelID) })
+const options = (modelID: string) => ({ native: openAIDefaultOptions(modelID) })
 
 /**
  * Azure OpenAI on `resourceName` (or a `baseURL`): Responses, Chat, images and embeddings on the resource's
@@ -57,7 +57,7 @@ export const azure = ({
   useDeploymentBasedUrls,
   baseURL,
   ...settings
-}: Provider.Settings<OpenAIProviderOptionsInput> &
+}: Provider.Settings<OpenAINativeOptionsInput> &
   // The customer's resource URL: `resourceName` builds it, or `baseURL` gives it.
   AtLeastOne<{ readonly resourceName: string; readonly baseURL: string }> & {
     readonly apiVersion?: string
@@ -79,31 +79,33 @@ export const azure = ({
   const query = { "api-version": apiVersion ?? "v1", ...queryParams }
   const proxy =
     baseURL !== undefined && !(URL.canParse(baseURL) && new URL(baseURL).hostname.endsWith(".openai.azure.com"))
-  // Deployment-based URLs serve each model under `/deployments/<model>`.
-  const openai = useDeploymentBasedUrls
-    ? { baseURL: root === undefined ? invalid : (modelID: string) => `${root}/deployments/${modelID}`, query }
-    : proxy
-      ? { baseURL: root ?? invalid, query: queryParams }
-      : { baseURL: root === undefined ? invalid : `${root}/v1`, query }
   const key = (header: string) =>
     Auth.remove("authorization").andThen(
       Auth.fromAuthentication(Provider.apiKey("AZURE_OPENAI_API_KEY", { header }), settings.apiKey),
     )
+  // Deployment-based URLs serve each model under `/deployments/<model>`.
+  const openai = {
+    ...(useDeploymentBasedUrls
+      ? { baseURL: root === undefined ? invalid : (modelID: string) => `${root}/deployments/${modelID}`, query }
+      : proxy
+        ? { baseURL: root ?? invalid, query: queryParams }
+        : { baseURL: root === undefined ? invalid : `${root}/v1`, query }),
+    auth: key("api-key"),
+  }
   return Provider.make({
     id: "azure",
-    auth: key("api-key"),
     apis: {
       language: [
-        responses.with<OpenAIProviderOptionsInput>({
+        responses.with<OpenAINativeOptionsInput>({
           ...openai,
           options: (modelID) => mergeRequestOptions(statelessResponses, options(modelID)),
         }),
-        OpenAIChat.api.with<OpenAIProviderOptionsInput>({
+        OpenAIChat.api.with<OpenAINativeOptionsInput>({
           ...openai,
           options,
           capabilities: { cache: { affinity: true } },
         }),
-        AnthropicMessages.api.with<AnthropicMessages.ProviderOptionsInput>({
+        AnthropicMessages.api.with<AnthropicMessages.NativeOptionsInput>({
           baseURL:
             baseURL !== undefined
               ? Endpoint.trimBaseUrl(baseURL)
