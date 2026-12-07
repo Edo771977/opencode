@@ -45,6 +45,7 @@ it.live(
         expect.objectContaining({ id: refreshed.project.id, vcs: "git" }),
       )
       url.pathname = "/api/vcs"
+      // The location reboots after the init and loads its Git plugin again, which takes seconds on slower CI runners.
       const vcs = yield* Effect.tryPromise({
         try: async () => {
           const response = await server.fetch(url)
@@ -54,7 +55,7 @@ it.live(
           return body
         },
         catch: (cause) => cause,
-      }).pipe(Effect.retry(Schedule.spaced("10 millis")), Effect.timeout("2 seconds"))
+      }).pipe(Effect.retry(Schedule.spaced("10 millis")), Effect.timeout("6 seconds"))
       expect(vcs).toMatchObject({ data: { provider: "git" } })
       url.pathname = "/api/vcs/diff"
       url.searchParams.set("mode", "working")
@@ -68,7 +69,7 @@ it.live(
       const repeated = yield* Effect.promise(() => server.fetch(url, { method: "POST" }))
       expect(repeated.status).toBe(409)
     }),
-  15_000,
+  30_000,
 )
 
 it.live(
