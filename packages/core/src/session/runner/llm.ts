@@ -6,6 +6,7 @@ import { Cause, Effect, Exit, FiberMap, Layer, Option } from "effect"
 import { Database } from "../../database/database.js"
 import { Bus } from "../../bus.js"
 import { CodeModeAgents } from "../../codemode/agents.js"
+import { ServerHandoff } from "../../codemode/handoff-signal.js"
 import { Environment } from "../../environment/index.js"
 import { Flag } from "../../flag.js"
 import { LocationLifecycle } from "../../location-lifecycle.js"
@@ -13,6 +14,7 @@ import { Environments } from "../../environments.js"
 import { SessionCwd } from "../cwd.js"
 import { InstructionState } from "../instruction-state.js"
 import { SessionCompaction } from "../compaction.js"
+import { CodeModeRepl } from "../../codemode/repl.js"
 import { SessionContext } from "../context.js"
 import { SessionEvent } from "../event.js"
 import { SessionInbox } from "../inbox.js"
@@ -26,6 +28,7 @@ import { SessionSchema } from "../schema.js"
 import { SessionStore } from "../store.js"
 import { SessionMessageTable } from "../sql.js"
 import { SessionTitle } from "../title.js"
+import { ThinkingSignature } from "../thinking-signature.js"
 import { toSessionError } from "../to-session-error.js"
 import { DrainResult, reach, Service, type Interface, type Position } from "./index.js"
 import { Snapshot } from "../../snapshot.js"
@@ -70,6 +73,8 @@ const layer = Layer.effect(
     const authorized = new Set<string>()
     const cwd = yield* SessionCwd.make
     const pty = yield* PersistentPty.Service
+    const handoff = yield* ServerHandoff.Service
+    const signatures = yield* ThinkingSignature.Service
     // Title generation starts once input is visible and must not delay model execution.
     const titles = yield* FiberMap.make<SessionSchema.ID, void, never>()
 
@@ -221,7 +226,7 @@ const layer = Layer.effect(
                       onlyIfMissing: true,
                     })
                   if (promoted > 0) step = 1
-                  return { _tag: "Ready" as const, context: yield* context.load(selected) }
+                  return { _tag: "Ready" as const, context: yield* loadContext(selected) }
                 }),
               )
               if (ready) return ready
@@ -291,6 +296,22 @@ const layer = Layer.effect(
       return { type: "end", prompt: SessionBudget.declinedPrompt(reason) } as const
     })
 
+    const loadContext = Effect.fn("SessionRunner.loadContext")(function* (selected: SessionContext.Selection) {
+      const loaded = yield* context.load(selected)
+      if (selected.replModeKey !== undefined && CodeModeRepl.needsEmptyNotice(loaded.messages)) {
+        if (yield* CodeModeRepl.isEmpty(db, selected.session.id, selected.replModeKey)) {
+          yield* bus.publish(SessionEvent.Synthetic, {
+            sessionID: selected.session.id,
+            text: CodeModeRepl.EMPTY_NOTICE,
+            description: "Code Mode REPL reset",
+            metadata: { notice: CodeModeRepl.NOTICE_KIND },
+          })
+          return yield* context.load(selected)
+        }
+      }
+      return loaded
+    })
+
     /** Owns logical Step policy; each attempt owns its streaming, tools, and durable settlement. */
     const runStep = Effect.fn("SessionRunner.runStep")(function* (
       first: SessionContext.Loaded,
@@ -303,13 +324,17 @@ const layer = Layer.effect(
       const retry = yield* SessionRunnerRetry.make(bus, sessionID)
       let initial: SessionContext.Loaded | undefined = first
       let recoverOverflow = true
+      let recoverSignature = true
       let recoverContinuation = true
       let notified = false
       let retryAttempt: number | undefined
       while (true) {
         // Reuse boundary preparation once; retries refresh context without delivering more input.
         const selected =
-          initial ?? (yield* prepareContext(sessionID).pipe(Effect.flatMap((selection) => context.load(selection))))
+          initial ??
+          (yield* prepareContext(sessionID).pipe(
+            Effect.flatMap(retryAttempt === undefined ? loadContext : context.load),
+          ))
         initial = undefined
         const stepLimitReached = selected.agent.info.steps !== undefined && step >= selected.agent.info.steps
         const budget = yield* decideBudget(selected, stepLimitReached)
@@ -383,7 +408,8 @@ const layer = Layer.effect(
             isLocationClosed: lifecycle.isClosed,
             interruption,
             stopReason,
-            handoffPrepared: pty.handoffPrepared,
+            // Flag off sees exactly the daemon ticket, as on dev.
+            handoffPrepared: () => pty.handoffPrepared() || (flags.current().full_codemode.enabled && handoff.active()),
             sessionID,
             assistantMessageID,
             agent: loaded.agent.id,
@@ -412,6 +438,11 @@ const layer = Layer.effect(
                     .pipe(Effect.map((result) => result.status === "completed"))
                 : Effect.succeed(false),
             ),
+            recoverSignature: Effect.sync(() => {
+              if (!recoverSignature) return false
+              signatures.reject(loaded.model)
+              return true
+            }),
           })
           .pipe(Effect.provideService(Environment.CurrentWorkingDirectory, activeCwd))
         retryAttempt = undefined
@@ -475,6 +506,9 @@ const layer = Layer.effect(
           Compacted: Effect.fnUntraced(function* () {
             recoverOverflow = false
             assistantMessageID = SessionMessage.ID.create()
+          }),
+          RequireSignature: Effect.fnUntraced(function* () {
+            recoverSignature = false
           }),
           RecoverFull: Effect.fnUntraced(function* () {
             recoverContinuation = false
@@ -566,8 +600,10 @@ export const node = makeLocationNode({
     PluginHooks.node,
     Job.node,
     SessionTitle.node,
+    ThinkingSignature.node,
     Snapshot.node,
     PersistentPty.node,
+    ServerHandoff.node,
     ToolOutput.node,
     Database.node,
     Permission.node,

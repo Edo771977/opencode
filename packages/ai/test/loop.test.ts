@@ -78,7 +78,7 @@ describe("ai.loop", () => {
         TestLLM.complete(
           {
             reason: "tool-calls",
-            usage: { inputTokens: 10, outputTokens: 4, contextTokens: 10, cost: 0.5 },
+            usage: { inputTokens: 10, outputTokens: 4, contextTokens: 10, cost: { usd: 0.5, source: "provider" } },
           },
           StreamEvent.toolCall({ id: "call-1", name: "read_file", input: { path: "a.txt" } }),
         ),
@@ -97,7 +97,12 @@ describe("ai.loop", () => {
       expect(finishes).toHaveLength(1)
       expect(events.at(-1)).toBe(finishes[0])
       expect(finishes[0].reason).toBe("stop")
-      expect(finishes[0].usage).toMatchObject({ inputTokens: 30, outputTokens: 10, contextTokens: 20, cost: 0.5 })
+      expect(finishes[0].usage).toMatchObject({
+        inputTokens: 30,
+        outputTokens: 10,
+        contextTokens: 20,
+        cost: { usd: 0.5, source: "provider" },
+      })
     }),
   )
 
@@ -266,6 +271,34 @@ describe("ai.loop", () => {
         .pipe(Stream.runDrain)
 
       expect((yield* client.requests()).map((request) => request.toolChoice?.type)).toEqual(["required", "required"])
+    }),
+  )
+
+  it.effect("ends each step without reading its tool-input deltas' partial input", () =>
+    Effect.gen(function* () {
+      const client = yield* TestLLM.Test
+      let reads = 0
+      // ToolStream's deltas parse every argument received so far on each `input` read, so reading them all is quadratic.
+      const deltas = Array.from({ length: 100 }, () => ({
+        ...StreamEvent.toolInputDelta({ id: "call-1", name: "read_file", text: "a" }),
+        get input() {
+          reads++
+          return {}
+        },
+      }))
+      yield* client.push(
+        TestLLM.toolCalls(
+          StreamEvent.toolInputStart({ id: "call-1", name: "read_file" }),
+          ...deltas,
+          StreamEvent.toolCall({ id: "call-1", name: "read_file", input: { path: "a.txt" } }),
+        ),
+        TestLLM.text("Done.", "text-1"),
+      )
+
+      const events = yield* collect()
+
+      expect(reads).toBe(0)
+      expect(events.filter((event) => event.type === "tool-input-delta")).toHaveLength(100)
     }),
   )
 

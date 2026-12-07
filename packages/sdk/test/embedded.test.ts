@@ -14,7 +14,7 @@ import { makeDurableObjectStorage } from "../../core/test/fixture/durable-object
 import { AbsolutePath, Identity, Location } from "../src/effect"
 import { EffectSdk } from "../src/internal/effect"
 import { OpenCodeWorkerd } from "../src/effect/workerd"
-import { Deferred, Effect, Fiber, Latch, Layer, Option, Schedule, Stream } from "effect"
+import { Deferred, Duration, Effect, Fiber, Latch, Layer, Option, Schedule, Stream } from "effect"
 import { testEffect } from "../../core/test/lib/effect"
 import { tmpdir } from "../../core/test/fixture/tmpdir"
 import type { OpenCodeEvent } from "../src/effect"
@@ -42,65 +42,78 @@ const location = (fixture: Fixture) =>
 
 // The server doesn't wait for plugins, so an SDK caller waits until the plugin-provided entry it needs is loaded.
 // Activation takes milliseconds here; the cap stays well inside the 5s test timeout so a miss fails with its name.
-const loaded = <A, E, R>(name: string, read: Effect.Effect<A, E, R>, ready: (value: A) => boolean) =>
+const loaded = <A, E, R>(
+  name: string,
+  read: Effect.Effect<A, E, R>,
+  ready: (value: A) => boolean,
+  cap: Duration.Input = "3 seconds",
+) =>
   read.pipe(
     Effect.repeat({ until: ready, schedule: Schedule.spaced("10 millis") }),
-    Effect.timeoutOrElse({ duration: "3 seconds", orElse: () => Effect.die(new Error(`${name} never loaded`)) }),
+    Effect.timeoutOrElse({ duration: cap, orElse: () => Effect.die(new Error(`${name} never loaded`)) }),
     Effect.andThen(read),
   )
 
 for (const selection of ["explicit", "default"] as const) {
-  it.live(`generate.text uses configured providers with ${selection} model selection`, () =>
-    withEmbedded("opencode-embedded-generate-", (fixture) =>
-      Effect.gen(function* () {
-        const llm = yield* TestLLM.Test.pipe(
-          Effect.provide(TestLLM.testLayer({ fallback: TestLLM.text("ready", "answer") })),
-        )
-        const opencode = yield* EffectSdk.create(
-          {
-            config: {
-              directory: fixture.directory,
-              project: false,
-              content: JSON.stringify({
-                model: "custom/fictional-chat",
-                providers: {
-                  custom: {
-                    package: "aisdk:@ai-sdk/openai-compatible",
-                    settings: { baseURL: "https://provider.example/v1" },
-                    models: { "fictional-chat": {} },
+  it.live(
+    `generate.text uses configured providers with ${selection} model selection`,
+    () =>
+      withEmbedded("opencode-embedded-generate-", (fixture) =>
+        Effect.gen(function* () {
+          const llm = yield* TestLLM.Test.pipe(
+            Effect.provide(TestLLM.testLayer({ fallback: TestLLM.text("ready", "answer") })),
+          )
+          const opencode = yield* EffectSdk.create(
+            {
+              config: {
+                directory: fixture.directory,
+                project: false,
+                content: JSON.stringify({
+                  model: "custom/fictional-chat",
+                  providers: {
+                    custom: {
+                      package: "aisdk:@ai-sdk/openai-compatible",
+                      settings: { baseURL: "https://provider.example/v1" },
+                      models: { "fictional-chat": {} },
+                    },
                   },
-                },
-              }),
-            },
-            models: { fetch: false },
-            fs: { filewatcher: false },
-          },
-          {
-            overrides: [aiClient.replace(TestAI.layer(llm))],
-          },
-        )
-        yield* loaded("custom/fictional-chat", opencode.model.list({ location: location(fixture) }), (models) =>
-          models.data.some((model) => model.providerID === "custom" && model.id === "fictional-chat"),
-        )
-
-        const result = yield* opencode.experimental.generate.text({
-          prompt: "Say ready",
-          ...(selection === "explicit"
-            ? {
-                model: fixture.sdk.Model.Ref.make({
-                  providerID: fixture.sdk.Provider.ID.make("custom"),
-                  id: fixture.sdk.Model.ID.make("fictional-chat"),
                 }),
-              }
-            : {}),
-        })
+              },
+              models: { fetch: false },
+              fs: { filewatcher: false },
+            },
+            {
+              overrides: [aiClient.replace(TestAI.layer(llm))],
+            },
+          )
+          // The first test in this file pays the cold load of the provider package, which takes over 3s on a busy
+          // GitHub-hosted runner.
+          yield* loaded(
+            "custom/fictional-chat",
+            opencode.model.list({ location: location(fixture) }),
+            (models) => models.data.some((model) => model.providerID === "custom" && model.id === "fictional-chat"),
+            "8 seconds",
+          )
 
-        expect(result.text).toBe("ready")
-        const requests = yield* llm.requests()
-        expect(requests).toHaveLength(1)
-        expect(requests[0]?.model).toMatchObject({ provider: "custom", id: "fictional-chat" })
-      }),
-    ),
+          const result = yield* opencode.experimental.generate.text({
+            prompt: "Say ready",
+            ...(selection === "explicit"
+              ? {
+                  model: fixture.sdk.Model.Ref.make({
+                    providerID: fixture.sdk.Provider.ID.make("custom"),
+                    id: fixture.sdk.Model.ID.make("fictional-chat"),
+                  }),
+                }
+              : {}),
+          })
+
+          expect(result.text).toBe("ready")
+          const requests = yield* llm.requests()
+          expect(requests).toHaveLength(1)
+          expect(requests[0]?.model).toMatchObject({ provider: "custom", id: "fictional-chat" })
+        }),
+      ),
+    10_000,
   )
 }
 
@@ -825,7 +838,7 @@ it.live(
     }),
 )
 
-// One-shot `at` triggers take a minimum 1s relative delay on the host's live clock.
+// Only a positive relative delay is required; the host's loop wakes at the due time.
 it.live(
   "embedded host runs scheduled automations",
   () =>
@@ -836,7 +849,7 @@ it.live(
         const created = yield* opencode.experimental.automation.create({
           sessionID: session.id,
           name: "embedded-once",
-          trigger: { type: "at", at: "in 1 second" },
+          trigger: { type: "at", at: "in 150 millis" },
           action: { type: "code", code: "return { state: { ran: true } }" },
         })
         const completed = yield* loaded(

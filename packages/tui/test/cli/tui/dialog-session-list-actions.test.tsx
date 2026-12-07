@@ -1,4 +1,5 @@
 /** @jsxImportSource @opentui/solid */
+import path from "node:path"
 import { expect, test } from "bun:test"
 import { TextareaRenderable } from "@opentui/core"
 import { testRender } from "@opentui/solid"
@@ -126,6 +127,7 @@ async function renderSessionList(
     get theme() {
       return theme
     },
+    state: temporary.path,
     async [Symbol.asyncDispose]() {
       app.renderer.destroy()
       await storage.flush()
@@ -149,6 +151,14 @@ test("pin toggle keeps the cursor on the toggled session", async () => {
   setup.app.mockInput.pressKey("f", { ctrl: true })
   await setup.app.waitForFrame((frame) => !frame.includes("Pinned"))
   expect(setup.local.session.pinned()).toEqual([])
+  // Pinning saves without waiting, so let the last save land before disposal removes its directory.
+  const file = Bun.file(path.join(setup.state, "session.json"))
+  const saved = async (): Promise<void> => {
+    if ((await file.text().catch(() => "")) === JSON.stringify({ pinned: [] })) return
+    await Bun.sleep(10)
+    return saved()
+  }
+  await saved()
 })
 
 test("rename after arming delete prefills the session title", async () => {

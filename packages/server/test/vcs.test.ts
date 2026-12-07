@@ -3,6 +3,7 @@ import { $ } from "bun"
 import { describe, expect } from "bun:test"
 import { SdkPlugins } from "@opencode/core/plugin/sdk"
 import { Effect, Layer, Schedule } from "effect"
+import { initGit } from "../../core/test/fixture/git"
 import { tmpdir } from "../../core/test/fixture/tmpdir"
 import { it } from "../../core/test/lib/effect"
 import { startServer } from "./fixture/server"
@@ -44,6 +45,7 @@ it.live(
         expect.objectContaining({ id: refreshed.project.id, vcs: "git" }),
       )
       url.pathname = "/api/vcs"
+      // The location reboots after the init and loads its Git plugin again, which takes seconds on slower CI runners.
       const vcs = yield* Effect.tryPromise({
         try: async () => {
           const response = await server.fetch(url)
@@ -53,7 +55,7 @@ it.live(
           return body
         },
         catch: (cause) => cause,
-      }).pipe(Effect.retry(Schedule.spaced("10 millis")), Effect.timeout("2 seconds"))
+      }).pipe(Effect.retry(Schedule.spaced("10 millis")), Effect.timeout("6 seconds"))
       expect(vcs).toMatchObject({ data: { provider: "git" } })
       url.pathname = "/api/vcs/diff"
       url.searchParams.set("mode", "working")
@@ -67,7 +69,7 @@ it.live(
       const repeated = yield* Effect.promise(() => server.fetch(url, { method: "POST" }))
       expect(repeated.status).toBe(409)
     }),
-  15_000,
+  30_000,
 )
 
 it.live(
@@ -229,10 +231,7 @@ it.live(
     Effect.gen(function* () {
       const tmp = yield* Effect.acquireDisposable(Effect.promise(() => tmpdir("opencode-vcs-endpoint-")))
       yield* Effect.promise(async () => {
-        await $`git init -b main`.cwd(tmp.path).quiet()
-        await $`git config commit.gpgsign false`.cwd(tmp.path).quiet()
-        await $`git config user.email test@opencode.test`.cwd(tmp.path).quiet()
-        await $`git config user.name Test`.cwd(tmp.path).quiet()
+        await initGit(tmp.path, "-b", "main")
         await Bun.write(path.join(tmp.path, "file.txt"), "base\n")
         await $`git add .`.cwd(tmp.path).quiet()
         await $`git commit -m initial`.cwd(tmp.path).quiet()

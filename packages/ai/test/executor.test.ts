@@ -2,15 +2,7 @@ import { describe, expect } from "bun:test"
 import { Deferred, Effect, Fiber, Layer, Ref, Stream } from "effect"
 import { Headers, HttpClientError, HttpClientRequest, HttpClientResponse } from "effect/http"
 import { Socket } from "effect/socket"
-import {
-  ai,
-  AIError,
-  HttpContext,
-  InvalidProviderOutputError,
-  isRetryable,
-  LanguageModel,
-  TransportError,
-} from "../src/effect.js"
+import { ai, AIError, HttpContext, InvalidProviderOutputError, LanguageModel, TransportError } from "../src/effect.js"
 import { RequestExecutor, type HttpMiddleware } from "../src/route/executor.js"
 import { WebSocketTransport, type WebSocketChannelExecutor } from "../src/route/transport/index.js"
 import { OpenAIChat } from "../src/protocols/openai-chat.js"
@@ -30,6 +22,12 @@ const secretRequest = HttpClientRequest.post("https://provider.test/v1/chat?api_
 )
 
 const sseRequest = HttpClientRequest.post("https://provider.test/v1/messages")
+
+const responseBody = (
+  executor: RequestExecutor.Interface,
+  request: HttpClientRequest.HttpClientRequest,
+  middleware?: HttpMiddleware,
+) => Stream.unwrap(Effect.map(executor.execute(request, middleware), RequestExecutor.responseStream))
 
 const expectAIError = (error: unknown) => {
   expect(error).toBeInstanceOf(AIError)
@@ -134,7 +132,7 @@ describe("RequestExecutor", () => {
   it.effect("parses response body failures at the executor seam", () =>
     Effect.gen(function* () {
       const executor = yield* RequestExecutor.Service
-      const error = yield* RequestExecutor.stream(executor, secretRequest).pipe(Stream.runDrain, Effect.flip)
+      const error = yield* responseBody(executor, secretRequest).pipe(Stream.runDrain, Effect.flip)
 
       expectAIError(error)
       expect(error.message).toBe(
@@ -166,7 +164,7 @@ describe("RequestExecutor", () => {
   it.effect("unwraps native transport failure causes", () =>
     Effect.gen(function* () {
       const executor = yield* RequestExecutor.Service
-      const error = yield* RequestExecutor.stream(executor, secretRequest).pipe(Stream.runDrain, Effect.flip)
+      const error = yield* responseBody(executor, secretRequest).pipe(Stream.runDrain, Effect.flip)
 
       expectAIError(error)
       expect(error.message).toBe("Connection lost while reading the response: ECONNRESET: socket closed")
@@ -204,7 +202,7 @@ describe("RequestExecutor", () => {
             new Response(body, { status: response.status, headers: response.headers }),
           )
         })
-      const error = yield* RequestExecutor.stream(executor, sseRequest, rewrap).pipe(
+      const error = yield* responseBody(executor, sseRequest, rewrap).pipe(
         Stream.runForEach((chunk) => Effect.sync(() => chunks.push(chunk))),
         Effect.flip,
       )
@@ -215,7 +213,7 @@ describe("RequestExecutor", () => {
       expect(error.reason.cause).toBeInstanceOf(TypeError)
       expect(error.reason.http).toMatchObject({ status: 200 })
       expect(error.reason).toMatchObject({ _tag: "Transport", operation: "read", code: "ECONNRESET" })
-      expect(isRetryable(error)).toBeTrue()
+      expect(error.isRetryable).toBeTrue()
     }).pipe(
       Effect.provide(
         truncatedStream(
@@ -229,12 +227,12 @@ describe("RequestExecutor", () => {
   it.effect("does not report a body read failure without a native cause as a decode error", () =>
     Effect.gen(function* () {
       const executor = yield* RequestExecutor.Service
-      const error = yield* RequestExecutor.stream(executor, sseRequest).pipe(Stream.runDrain, Effect.flip)
+      const error = yield* responseBody(executor, sseRequest).pipe(Stream.runDrain, Effect.flip)
 
       expectAIError(error)
       expect(error.message).toBe("Connection lost while reading the response")
       expect(error.reason).toMatchObject({ _tag: "Transport", operation: "read", code: undefined })
-      expect(isRetryable(error)).toBeTrue()
+      expect(error.isRetryable).toBeTrue()
     }).pipe(Effect.provide(truncatedStream(['data: {"type":"ping"}\n\n'], new DOMException("aborted", "AbortError")))),
   )
 
@@ -342,7 +340,7 @@ describe("RequestExecutor", () => {
     })
     return Effect.gen(function* () {
       const executor = yield* RequestExecutor.Service
-      const body = yield* RequestExecutor.stream(executor, request).pipe(
+      const body = yield* responseBody(executor, request).pipe(
         Stream.decodeText(),
         Stream.mkString,
         RequestExecutor.withMiddleware(scoped),

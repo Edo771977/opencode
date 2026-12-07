@@ -546,7 +546,8 @@ test.skipIf(!pwsh)(
       stdin: new Blob([JSON.stringify(fixtures)]),
       stdout: "pipe",
       stderr: "pipe",
-      timeout: 45_000,
+      // pwsh parses every fixture in one process, which takes over 45s on a busy GitHub-hosted runner.
+      timeout: 90_000,
     })
     const [output, error, code] = await Promise.all([
       new Response(process.stdout).text(),
@@ -600,5 +601,5 @@ test.skipIf(!pwsh)(
     expect(executed).toBeGreaterThan(100)
     expect(failures).toEqual([])
   },
-  60_000,
+  120_000,
 )
