@@ -856,8 +856,17 @@ describe("Config", () => {
         return span
       },
     })
-    // The watches' readiness reload; later counts only see what the test triggers.
-    const settled = Effect.promise(() => first).pipe(Effect.timeout("3 seconds"))
+    // The watches' readiness reload; later counts only see what the test triggers. Each watch root reports ready on its
+    // own, so on a busy runner a second readiness reload can land after the 5 ms debounce: wait until reloads go quiet.
+    const settled = Effect.promise(() => first).pipe(
+      Effect.andThen(
+        Effect.suspend(() => {
+          const seen = counter.reloads
+          return Effect.sleep("50 millis").pipe(Effect.as(seen))
+        }).pipe(Effect.repeat({ until: (seen) => seen === counter.reloads })),
+      ),
+      Effect.timeout("3 seconds"),
+    )
     return { counter, tracer, settled }
   }
 
