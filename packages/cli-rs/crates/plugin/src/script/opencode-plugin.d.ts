@@ -4919,6 +4919,9 @@ declare module "opencode:plugin" {
               model?: ConfigModelShort | null
             }
           }
+          experimental?: {
+            mcp_apps?: boolean | null
+          }
         }) => Promise<void>
       }
       file: {
