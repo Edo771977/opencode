@@ -16,7 +16,6 @@ pub const FLAGS: &[&str] = &[
     "mcp_skills",
     "compaction_jobs",
     "sqlite_fts",
-    "google_ai_plan",
     "browser_stream_tunnel",
     "rich_media",
 ];
@@ -24,11 +23,9 @@ pub const FLAGS: &[&str] = &[
 /// Flags only their own name turns on: `all`, `all_flags` and the build default leave them off.
 pub const OPT_IN_ONLY: &[&str] = &[
     "todo",
-    "codemode_repl",
 ];
 
 /// Flags that stay off outside local and dev builds, whatever turns them on.
 pub const LOCAL_ONLY: &[&str] = &[
     "opencode_api",
-    "google_ai_plan",
 ];
