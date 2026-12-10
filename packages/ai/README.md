@@ -15,6 +15,7 @@ const provider = openai({ apiKey: process.env.OPENAI_API_KEY })
 
 const input = { model: provider.model("gpt-4o-mini"), prompt: "Say hello." }
 console.log(await ai.text(input)) // just the answer's text
+// ai.text fails with an AIError (details.kind "output-limit" or "content-filter", details.partial) when the answer is cut off
 const response = await ai.generate(input) // { message, usage?, finish }
 console.log(Message.text(response.message), response.usage?.totalTokens, response.finish.reason)
 // also Message.reasoning(response.message), Message.toolCalls(response.message)
@@ -72,8 +73,8 @@ await Effect.runPromise(program.pipe(Effect.provide(AI.fetchLayer)))
 Credentials belong to the provider: `openai({ apiKey })` makes one credential that every model from that provider
 shares as `model.auth`, and the model's API decides how it is sent (header and prefix). Without `apiKey`, the
 provider's environment variables (`OPENAI_API_KEY`) are read when each request is sent; `apiKey: false` sends none. A
-request's own `apiKey` wins over the provider's. Keys are kept as a `Secret`, which prints as `"<redacted>"` from
-`String`, `JSON.stringify` and `console.log`; `Secret.value(secret)` reads one.
+request's own `apiKey` wins over the provider's. Every `apiKey` takes a string or a `Secret`, which prints as
+`"<redacted>"` from `String`, `JSON.stringify` and `console.log`; `Secret.value(secret)` reads one.
 
 Run `ai.stream(...)` instead of `generate` when you want incremental `StreamEvent`s. Both accept input or a prebuilt
 `ai.request(...)`. Input takes either `prompt`, a single user message, or `messages`, the whole conversation, never
@@ -96,11 +97,12 @@ calls, which may be cut off. `toolChoice` takes a mode (`"auto"`, `"none"` or `"
 values the name is checked at compile time, and a name that none of the request's tools has fails before sending. A
 forced `toolChoice` applies to the first step only; later steps use `auto`. `tool` takes
 a plain `async` execute; a throw or rejection goes back to the model as an error result, and `signal` aborts when the
-loop is interrupted.
+loop is interrupted, which ends the loop with the abort rather than an error result.
 `input` is an Effect Schema or a [Standard Schema](https://standardschema.dev) (Zod, Valibot, ArkType, ...) that
 validates and types the arguments, or a raw JSON Schema object, such as an MCP tool's, whose arguments arrive as
 `unknown`. An optional `output` describes the result: an Effect Schema or Standard Schema next to a typed `input`,
-which also validates it, or a JSON Schema next to a raw one. `tool` from `@opencode/ai/effect` takes the same options
+which also validates it, or a JSON Schema next to a raw one. A result that doesn't match `output` is a bug in the tool,
+not something the model can fix, so it fails the loop with an `AIError` instead of going back to the model. `tool` from `@opencode/ai/effect` takes the same options
 with an Effect execute:
 
 ```ts
@@ -144,7 +146,9 @@ const weather = tool({
 
 The terminal `finish` carries the final assistant `message`, `usage`, and why the model stopped: `reason` (`stop`,
 `length`, `tool-calls`, `content-filter`, `error` or `unknown`), an optional human-readable `detail` such as why a
-content filter blocked the response, and the provider's `raw` finish reason. To skip the events, `ai.collect` folds a
+content filter blocked the response, and the provider's `raw` finish reason. A provider's structured refusal (OpenAI's
+`refusal` field, Anthropic's `refusal` stop reason) finishes as `content-filter` with `raw: "refusal"`, its text kept
+as ordinary text; a model that just writes "I can't help with that" as its answer finishes with `stop`. To skip the events, `ai.collect` folds a
 stream from `stream` or `loop` into one result: the final step's `message`, `steps` (one `{ message, usage?, finish }` per call),
 `messages` (each step's assistant message and its tool results, ready to append to the next request), the total
 `usage`, `finish` (`{ reason, detail?, raw? }`), and `object` with `schema`.
@@ -193,7 +197,9 @@ const res = await ai.generate({ model, prompt: "Pick a city.", schema: City }) /
 res.object.city
 ```
 
-`stream` puts `object` on its `finish` event; `loop` runs tools first and puts it on the loop's `finish`. When a
+`stream` puts `object` on its `finish` event; `loop` runs tools first and puts it on the loop's `finish`. Without
+`until`, a `loop` finish always has `object`; with `until`, `object` is optional, since `until` can end the loop before
+the model answers. When a
 `loop` step calls the hidden tool alongside other tools, those tools still run and the loop ends with that step's
 answer, without another model call. The hidden call then stays in `message` with a plain success result, so every call
 in the history has a result. A decode failure is an `AIError` whose `partial` holds the response; in that case the
@@ -202,7 +208,8 @@ step's other tools don't run.
 ### Errors
 
 Every failure is an `AIError`. `error.details` says what went wrong as plain data: narrow on `details.kind` to read the
-fields that kind carries. `error.isRetryable` says whether the same request may succeed when sent again.
+fields that kind carries. `error.isRetryable` says whether the same request may succeed when sent again. `isRetryable(error)` and
+`isContextOverflow(error)` answer the same for any caught value, `false` when it isn't an `AIError`.
 
 ```ts
 try {
@@ -239,10 +246,12 @@ try {
 | `invalid-request`   | The provider rejected the request as sent, such as an unknown model or a bad parameter | `status`, `code`, `parameter`    |
 | `auth`              | Missing, invalid or unauthorized credentials                                           | `status`, `code`                 |
 | `content-filter`    | Blocked by the provider's content policy                                               | `status`, `code`                 |
-| `provider`          | The provider failed: a server error, an overload, malformed output or an unknown error | `status`, `code`, `retryAfterMs` |
-| `timeout`           | A request, response or caller-supplied deadline elapsed                                | `timeoutMs`                      |
+| `provider`          | A server error, an overload, a stream that ended early or an unknown failure           | `status`, `code`, `retryAfterMs` |
+| `invalid-output`    | The provider's output doesn't decode; sending again won't help                         | `status`, `code`, `route`        |
+| `timeout`           | A deadline elapsed: the `headers`, `chunk` or `total` HTTP limit, or a job's `poll`    | `scope`, `timeoutMs`             |
 | `network`           | The connection failed                                                                  | `code`, such as `"ECONNRESET"`   |
 | `unsupported`       | The model's route does not implement the operation; detected before any request        | `operation`                      |
+| `job-incomplete`    | `result` read a queued job that is still running, or was cancelled or expired          | `state`, `jobId`                 |
 
 `status` is absent when the provider reported the failure mid-stream rather than in a failed response. `error.status`,
 `error.code` and `error.retryAfterMs` read the same values without narrowing. `error.message` is the provider's or
@@ -316,7 +325,7 @@ model and returns `Media.Asset`s with lazily decoded bytes:
 
 ```ts
 import { NodeFileSystem } from "@effect/platform-node"
-import { ai, Media } from "@opencode/ai/effect"
+import { ai } from "@opencode/ai/effect"
 
 const image = Effect.gen(function* () {
   const response = yield* ai.image.generate({
@@ -326,16 +335,16 @@ const image = Effect.gen(function* () {
     resolution: "1K",
     native: { quality: "high" }, // typed per image model
   })
-  yield* Media.write(response.images[0], "./garden.png")
+  yield* ai.write(response.images[0], "./garden.png")
 })
 
-// `Media.file` / `Media.write` use the Effect `FileSystem` service; provide your platform's layer.
+// `ai.file` / `ai.write` use the Effect `FileSystem` service; provide your platform's layer.
 await Effect.runPromise(image.pipe(Effect.provide(AI.fetchLayer), Effect.provide(NodeFileSystem.layer)))
 ```
 
 Advanced: `AI.layer` requires Effect's standard `HttpClient.HttpClient`; `AI.layerWith(http)` provides `AI` over
 `http` and keeps the client in its output. Compose your own with `Layer.provideMerge`, not `Layer.provide`:
-`asset.bytes()`, `Media.write`, Realtime, and Gemini's `media` output parts need the client too, and hiding it fails
+`ai.bytes`, `ai.write`, Realtime, and Gemini's `media` output parts need the client too, and hiding it fails
 type-checking with `HttpClient` left in the requirements. A client that presents client certificates reads the
 request's `http.tls` from `AI.CurrentTls`.
 
@@ -508,8 +517,8 @@ const [refund, department] = response.answers
 `input` is a JSON object or an ordered list of `text`, `json` and `media` parts. Answers come back in question order.
 A `predicate` can say what counts as true and as false with `criteria: { true, false }`; hosts without a criteria field
 read them appended to the instructions.
-A question the host declines is `{ name, type: "error", reason, message? }`, with `reason` such as `"refusal"`; the
-other answers still come back.
+A question the host declines is `{ name, type: "error", reason, raw?, message? }`, with `reason` `"refusal"`, or
+`"unknown"` with the host's own reason in `raw`; the other answers still come back.
 `response.usage` has `inputTokens`, `outputTokens`, `totalTokens` and the host's reported `cost` when it sends one;
 the host's raw usage stays in `native`.
 Media goes wherever the host reads it, and a kind the host has no place for fails the call. Host-specific fields go in
@@ -1014,12 +1023,11 @@ exact width × height (512–2048 px, steps of 8) otherwise; `image-01-live` tak
 edits endpoint, so input images go to `/images/generations` as `input_references` (data URLs or http(s) URLs).
 
 `Media.Asset` is the one asset type shared by image requests, image responses, LLM messages, and tool results.
-`asset.source` is the serializable `Media.Source` (`bytes`, `base64`, `url`, or `ref`); `asset.bytes()`,
-`asset.base64()`, and `asset.dataUrl()` decode or download lazily and cache; `asset.materialize()` pulls a `url`
-asset into owned bytes before the provider URL expires. These methods are the Effect API; from `@opencode/ai`, use
-`ai.bytes(asset)`, `ai.base64(asset)`, `ai.dataUrl(asset)`, `ai.materialize(asset)` and `ai.write(asset, path)`;
-`for await (const chunk of ai.chunks(asset))` reads its bytes as they download (`asset.stream()` in Effect). Construct assets with `Media.bytes`, `Media.base64`,
-`Media.url`, `Media.ref(provider, id)`, `Media.fromDataUrl`, or `Media.file(path)`.
+An asset is plain data: `asset.source` is the serializable `Media.Source` (`bytes`, `base64`, `url`, or `ref`). Both
+APIs read it the same way: `ai.bytes(asset)`, `ai.base64(asset)` and `ai.dataUrl(asset)` decode or download lazily and
+cache, `ai.chunks(asset)` yields its bytes as they download, `ai.materialize(asset)` pulls a `url` asset into owned
+bytes before the provider URL expires, and `ai.write(asset, path)` saves it. Construct assets with `Media.bytes`,
+`Media.base64`, `Media.url`, `Media.ref(provider, id)`, `Media.fromDataUrl`, or `ai.file(path)`.
 
 File inputs (message `media` parts, image `images`, decision `media` parts, transcription `audio`) also take plain data: a `Uint8Array`,
 `ArrayBuffer`, `URL`, or a string holding a data URL, an http(s) URL or base64. Bytes and base64 are sniffed from
@@ -1056,7 +1064,7 @@ const composed = Effect.gen(function* () {
 
 `Media.ref(provider, id)` represents provider file handles such as OpenAI file IDs or Gemini Files URIs; routes
 only forward refs that belong to their own provider (OpenAI, xAI, and Gemini images accept them). No shipped route
-returns a ref yet, and `asset.bytes()` / `materialize()` on a ref fail by design. Empty or omitted `images` uses
+returns a ref yet, and `ai.bytes` / `ai.materialize` on a ref fail by design. Empty or omitted `images` uses
 text-to-image generation; a
 non-empty array selects the provider's edit behavior (see the table above for routes that limit the count). OpenAI
 uses multipart for byte/data-URL edits and its JSON reference body for URL or file-ID edits. Inpainting is a
@@ -1153,7 +1161,7 @@ const glm = ai.image.generate({
 ```
 
 Z.ai does not include trustworthy MIME metadata for output URLs, so generated images use
-`application/octet-stream` until materialized. Output URLs expire after 30 days; call `asset.materialize()` and
+`application/octet-stream` until materialized. Output URLs expire after 30 days; call `ai.materialize(asset)` and
 persist the bytes promptly if they must remain available.
 
 ### MiniMax images
@@ -1224,7 +1232,7 @@ The hosted result is represented as a provider-executed tool call and a tool res
 `ai.image.generate` and `ai.image.stream` poll a queued image route for you. To manage the job yourself, use the same
 calls as video: `start` submits it and returns `{ id }` at once, the provider's job ID as a string you can store and
 read back from another process, and `status`, `result` and `cancel` take the model and that `id`. `status` is one read;
-`result` fails with an `InvalidRequest` reason while the job is still running; `cancel` fails with an
+`result` fails with a `job-incomplete` error while the job is still running; `cancel` fails with an
 `UnsupportedOperation` reason when the provider has no cancel endpoint. No shipped image route is queued yet, so on
 every image model today all four fail with an `UnsupportedOperation` reason before sending anything.
 
@@ -1250,14 +1258,14 @@ same call as a normal status read. Models come from the video APIs of the `XAI`,
 
 ```ts
 import { Effect } from "effect"
-import { ai, Media } from "@opencode/ai/effect"
+import { ai } from "@opencode/ai/effect"
 import { xai } from "@opencode/ai/providers"
 
 const model = xai({ apiKey: process.env.XAI_API_KEY }).video("grok-imagine-video-1.5")
 
 const program = Effect.gen(function* () {
   const { videos } = yield* ai.video.generate({ model, prompt: "A red balloon floats up", duration: 5 })
-  yield* Media.write(videos[0], "./balloon.mp4")
+  yield* ai.write(videos[0], "./balloon.mp4")
 
   const job = yield* ai.video.start({
     model,
@@ -1272,12 +1280,12 @@ const program = Effect.gen(function* () {
   job.id // the provider's job ID: store it with the provider and model ID
 
   const status = yield* ai.video.status(model, job.id)
-  status.status // "running" | "completed" | "error"
-  if (status.status === "error") status.reason // "failed" | "cancelled" | "expired"
+  status.status // "running" | "completed" | "failed" | "cancelled" | "expired"
+  if (status.status === "failed") status.error // the AIError `result` fails with
   if (status.status === "running") status.progress // 0..1, only when the provider reports it
 
   const response = yield* ai.video.result(model, job.id)
-  yield* Media.write(response.videos[0], "./kitten.mp4") // streams the download to disk
+  yield* ai.write(response.videos[0], "./kitten.mp4") // streams the download to disk
 })
 ```
 
@@ -1292,14 +1300,15 @@ may reject, like an unsupported duration or too many references, go to the provi
 `Media.image(...)`, which rejects assets known to be video, audio or documents; URLs and provider file references
 whose type isn't stated are sent and checked by the provider. `references` take any kind.
 
-`status` is one read; `result` fails with an `InvalidRequest` reason when the job hasn't finished, and with the
-provider's reason (and terminal document on `reason.body`) when it failed, was cancelled or expired. Moderation
+`status` is one read, and fails with an `InvalidProviderOutput` reason on a job state the provider never documented
+rather than reporting it as running. `result` fails with a `job-incomplete` error (`details.state` is `running`,
+`cancelled` or `expired`) when the job has no output, and with the provider's reason (and terminal document on
+`reason.body`) when it failed, the same error a `failed` status carries. Moderation
 outcomes (xAI `respect_moderation`) fail with a `ContentPolicy` reason when no video comes back. Status and result reads
 retry transient failures (rate limits, provider 5xx, network errors) with backoff that honors `retry-after`; `start`
 and `cancel` never retry. `cancel` fails with an `UnsupportedOperation` reason on providers without a cancel endpoint,
 such as xAI, where the job keeps running and billing. Finished videos are usually URLs that expire (`expiresAt` when the
-provider documents it): download them with `Media.write`, `asset.stream()` or `materialize()` (`ai.write`, `ai.chunks` or `ai.materialize` from
-`@opencode/ai`) before then.
+provider documents it): download them with `ai.write`, `ai.chunks` or `ai.materialize` before then.
 
 Provider notes:
 
@@ -1378,7 +1387,7 @@ const program = Effect.gen(function* () {
   })
   response.audio // Media.Asset with bytes; headerless PCM carries info.encoding / sampleRate / channels
   response.usage // undefined: OpenAI reports audio tokens only on SSE streams (Gemini: audio tokens; ElevenLabs: experimental.planCredits; Deepgram: experimental.inputCharacters)
-  yield* Media.write(response.audio, "hello.mp3")
+  yield* ai.write(response.audio, "hello.mp3")
 })
 
 // Chunks as they arrive: audio-delta* (interleaved with timestamps) then one finish carrying the assembled asset.
@@ -1452,13 +1461,13 @@ any network call; a route may return more than asked.
 
 ```ts
 import { Console, Effect, Stream } from "effect"
-import { ai, Media } from "@opencode/ai/effect"
+import { ai } from "@opencode/ai/effect"
 import { assemblyai, deepgram, openai } from "@opencode/ai/providers"
 
 const provider = openai({ apiKey: process.env.OPENAI_API_KEY })
 
 const program = Effect.gen(function* () {
-  const audio = yield* Media.file("./call.mp3")
+  const audio = yield* ai.file("./call.mp3")
 
   // Speaker-labelled segments; labels are provider-native strings ("A", "0", "spk:0", "speaker_0").
   const response = yield* ai.transcription.generate({
@@ -1651,6 +1660,69 @@ const layer = TestAI.layer({
 Other modalities and the Promise client have no scripted test double. Test them with a `fetch` that answers the HTTP
 requests: `AI.layerWith(http)` for the Effect API, `AI.make({ fetch })` for the Promise API.
 
+## WebSocket mode
+
+OpenAI Responses can stream over a WebSocket instead of HTTP. A session keeps one socket open across calls, so each call after the first sends `previous_response_id` and only the new input. APIs without WebSocket use HTTP.
+
+Pass `webSocket: { session }` in a call's options. The client decides where sockets come from, in one of three ways.
+
+```ts
+import { AI, WebSocket } from "@opencode/ai"
+
+// 1. The client owns a pool, closed by dispose(). Sockets stay open until then,
+//    so long-lived clients that see many sessions should use a pool (2) and close sessions
+const client = AI.make({ webSocket: true })
+await client.generate({ model, messages }, { webSocket: { session: "chat-123" } })
+
+// 2. A pool you create, configure and close
+const pool = WebSocket.pool({
+  rotateAfter: 50 * 60_000,
+  fallback: "sticky",
+  onEvent: (event) => console.log(event.type, event.session, event.attributes),
+  onHandshake: ({ url, headers }) => ({ url, headers: { ...headers, "x-trace": "1" } }),
+  onSend: ({ frame }) => frame,
+  onReceive: ({ frame }) => frame,
+})
+const shared = AI.make({ webSocket: pool })
+await pool.close("chat-123")
+await pool.closeAll()
+
+// 3. Your own connector: one socket per request, always sent in full
+const custom = AI.make({
+  webSocket: {
+    connect: async (session, { url, headers }) => {
+      const socket = await openSocket(url, headers)
+      return { send: (frame) => socket.send(frame), receive: socket.frames(), close: () => socket.close() }
+    },
+  },
+})
+```
+
+A pool keeps one socket per session and runs one call per session at a time. It replaces a socket before the next send once it reaches `rotateAfter` (55 minutes by default, under OpenAI's 60-minute limit) or when the handshake URL or headers change. A continuation lives on its socket: after a rotation, a rejected continuation or a provider error, the next call sends the full request on a new socket.
+
+When a socket fails to open, or doesn't open within `connectTimeout` (15 seconds), the call uses HTTP. With `fallback: "sticky"`, the default, the session then stays on HTTP until `pool.close(session)`, as it does after 5 consecutive calls lost to the socket or a frame over the server's size limit. `"request"` falls back for that call only, and `"never"` fails the call. A call that receives no frame for its `idleTimeout` fails; it defaults to the request's chunk timeout (`http.timeout.chunk`), else 30 minutes.
+
+A call names its session and optionally its `idleTimeout`; the pool's settings configure everything else. Each hook gets the `session` and the `request` it serves, with its model's options merged. `onHandshake` returns the URL and headers to connect with, and its result selects the socket. `onSend` and `onReceive` return the frame to send or decode. `onEvent` reports `connect`, `connect-failure`, `reuse`, `rotation`, `reconnect`, `send`, `terminal`, `rejection`, `cancellation`, `ambiguous-delivery`, `protocol-failure`, `fallback` and `close`.
+
+A channel is `{ send(frame), receive, close() }`: `receive` is an `AsyncIterable` of frames that ends or throws when the socket closes; a binary frame fails the call. Throw an `AIError` with a `TransportError` to choose how a failure is classified, such as a `1009` close code.
+
+In Effect, a pool is a scoped resource that calls read from context as `WebSocket.Service`. Hooks return Effects.
+
+```ts
+import { AI, ai, WebSocket } from "@opencode/ai/effect"
+
+const layer = Layer.mergeAll(AI.fetchLayer, WebSocket.layer({ fallback: "sticky" }))
+const program = ai.generate({ model, messages }, { webSocket: { session: "chat-123" } }).pipe(Effect.provide(layer))
+
+// Or hold the pool yourself, closed when its scope closes
+const scoped = Effect.gen(function* () {
+  const pool = yield* WebSocket.pool({ onEvent: (event) => Effect.log(event.type) })
+  yield* program.pipe(Effect.provide(Layer.mergeAll(AI.fetchLayer, Layer.succeed(WebSocket.Service, pool))))
+})
+```
+
+A connector in Effect is `{ connect: (session, handshake) => Effect<Channel> }` with `send: (frame) => Effect<void>`, `receive: Stream<string>` and `close: Effect<void>`. Without a connector, a pool opens sockets with the `WebSocketConstructor` in context, else the global `WebSocket` (Bun and Node; browsers can't send handshake headers).
+
 ## Provider compaction
 
 Compaction is opt-in. The package supports automatic compaction in OpenAI/Azure Responses and Anthropic Messages (including Claude on Vertex), and explicit compaction calls in OpenAI/Azure/xAI Responses. Model and deployment support still depends on the provider.
@@ -1659,7 +1731,7 @@ This is different from prompt caching, server-side history storage, or truncatio
 
 ### Explicit compaction
 
-`ai.compact(request)` (equivalently, `{ mechanism: "endpoint" }`) is the caller-controlled operation for OpenAI, Azure, and xAI Responses. It performs exactly one HTTP call to `/responses/compact`, using the selected route's endpoint, credentials, query, and HTTP middleware. It returns a `CompactionResponse` with `replacement: Message[]` and optional `usage`, not a normal generation response. This mechanism does not accept a WebSocket executor.
+`ai.compact(request)` (equivalently, `{ mechanism: "endpoint" }`) is the caller-controlled operation for OpenAI, Azure, and xAI Responses. It performs exactly one HTTP call to `/responses/compact`, using the selected route's endpoint, credentials, query, and HTTP middleware. It returns a `CompactionResponse` with `replacement: Message[]` and optional `usage`, not a normal generation response. This mechanism does not accept `webSocket`.
 
 Prefer this operation, where supported, when the application owns compaction policy and durable context updates.
 
@@ -1689,7 +1761,7 @@ OpenAI Responses also exposes a separate, explicitly selected mechanism:
 const checkpoint = Effect.gen(function* () {
   const result = yield* ai.compact(request, {
     mechanism: "trigger",
-    webSocket, // Optional: without it, the request uses HTTP/SSE.
+    webSocket: { session: "chat-123" }, // Optional: without it, the request uses HTTP/SSE.
   })
 
   result.checkpoint // Successful encrypted CompactionPart.
@@ -1704,7 +1776,7 @@ Only a successful `response.completed` with a response ID and exactly one logica
 
 The result is **not a replacement window**. The caller selects retained history, combines it with `result.checkpoint`, and durably installs it before continuing. The operation does not choose a retention budget, prune messages, or modify the original request.
 
-The supplied WebSocket executor can reuse a compatible append baseline for the compaction request. On completion the protocol supplies no continuation checkpoint, clearing the old baseline so the next generation sends the newly installed window in full. Validation occurs before transport completion is acknowledged. There is no operation-level retry or fallback to `/responses/compact`; existing safe transport fallback may use SSE, with full history and no connection-local response ID.
+A WebSocket session can reuse a compatible append baseline for the compaction request. On completion the protocol supplies no continuation checkpoint, clearing the old baseline so the next generation sends the newly installed window in full. Validation occurs before transport completion is acknowledged. There is no operation-level retry or fallback to `/responses/compact`; existing safe transport fallback may use SSE, with full history and no connection-local response ID.
 
 Trigger support is separate from endpoint support. Only the OpenAI Responses route advertises it; Azure, xAI, Chat, and compatible Responses routes do not inherit it. Untyped calls still fail before sending: missing route capabilities return `UnsupportedOperation`, while unknown mechanism names and invalid inputs return `InvalidRequest`. Dynamic callers must narrow for the selected mechanism:
 
@@ -1859,7 +1931,7 @@ Normalized cache usage is read back into `response.usage.cacheReadInputTokens` a
 
 ## Providers
 
-A provider is a function from settings to a provider value. Settings are the connection keys (`apiKey`, `baseURL`, `headers`, `body`), the provider's own settings and its default API's provider options; any other key is a type error, and other provider options go in `native` (`openai({ native: { custom: true } })`). `Provider.SettingsOf<typeof openai>` is that type, derived from the provider. A package path's `model(modelID, settings)` takes settings as config files write them: every key it doesn't read is sent as a provider option. `provider.model(id)` returns a model on the provider's first language API, and `provider.model(id, { api })` picks another language API by name. `provider.image(id)`, `video`, `speech`, `transcription`, `decision` and `embedding` return a model on that kind's first API (or the one `{ api }` names). Each accessor, `model` included, exists only for the kinds the provider serves, and naming an API of another kind is a type error (an `AIError` with an `UnsupportedOperation` reason for untyped callers). The model holds its API with the host's base URL, auth and the key its `native` metadata goes under. Making a provider reads nothing: API keys and other environment fallbacks (`AWS_REGION`, Google Vertex's project and location) are read when a request is sent, and bad settings fail that request with a typed error.
+A provider is a function from settings to a provider value. Settings are the connection keys (`apiKey`, `baseURL`, `headers`, `body`), the provider's own settings and its default API's provider options; any other key is a type error, and other provider options go in `native` (`openai({ native: { custom: true } })`). `Provider.SettingsOf<typeof openai>` is that type, derived from the provider. A package path's `model(modelID, settings)` takes settings as config files write them: every key it doesn't read is sent as a provider option. `provider.model(id)` returns a model on the provider's first language API, and `provider.model(id, { api })` picks another language API by name. `provider.image(id)`, `video`, `speech`, `transcription`, `decision` and `embedding` return a model on that kind's first API (or the one `{ api }` names). Each accessor, `model` included, exists only for the kinds the provider serves, and naming an API of another kind is a type error (an `AIError` with an `UnsupportedOperation` reason for untyped callers). The model holds its API with the host's base URL, auth and the key its `native` metadata goes under. URL settings (Amazon Bedrock's region, Google Vertex's project and location, Azure's resource) are read when the model is created, from the settings passed in or `process.env`, and a missing or invalid one throws a `ProviderConfigurationError` then. A `ConfigProvider` supplied to a request doesn't change them, and Bedrock signs with the region its URL uses. API keys and other credentials are read when each request is sent.
 
 ```ts
 import { openai, cloudflareAIGateway } from "@opencode/ai/providers"
@@ -1910,7 +1982,7 @@ APIs have separate entrypoints:
 - `@opencode/ai/providers/google-vertex/responses`
 - `@opencode/ai/providers/google-vertex/messages`
 
-OpenAI Responses has one semantic route and uses HTTP by default. Advanced callers may supply a per-call WebSocket channel executor through `StreamOptions`; transport policy does not change provider settings, model identity, or route identity. The provider-neutral Open Responses implementation owns the reusable WebSocket request and event contract, while each provider opts in with its own handshake and connection policy. Azure follows the same Chat/Responses split at `providers/azure/chat` and `providers/azure/responses`. Generic OpenAI-compatible Chat remains at `providers/openai-compatible`; the Responses adapter at `providers/openai-compatible/responses` uses the provider-neutral Open Responses protocol. OpenAI Responses extends that baseline with OpenAI tools, event variants, metadata, and defaults. Generic Anthropic Messages-compatible providers use `providers/anthropic-compatible`, which the named Anthropic provider composes. Google Gemini and Amazon Bedrock expose their single native API through their existing provider paths.
+OpenAI Responses has one semantic route and uses HTTP by default. Callers may send it over a pooled WebSocket instead (see [WebSocket mode](#websocket-mode)); transport policy does not change provider settings, model identity, or route identity. The provider-neutral Open Responses implementation owns the reusable WebSocket request and event contract, while each provider opts in with its own handshake and connection policy. Azure follows the same Chat/Responses split at `providers/azure/chat` and `providers/azure/responses`. Generic OpenAI-compatible Chat remains at `providers/openai-compatible`; the Responses adapter at `providers/openai-compatible/responses` uses the provider-neutral Open Responses protocol. OpenAI Responses extends that baseline with OpenAI tools, event variants, metadata, and defaults. Generic Anthropic Messages-compatible providers use `providers/anthropic-compatible`, which the named Anthropic provider composes. Google Gemini and Amazon Bedrock expose their single native API through their existing provider paths.
 
 Vertex Gemini, Vertex Interactions, Vertex Chat, Vertex Responses, and Vertex Messages are separate API entrypoints. All accept `project`, `location`, and an optional `accessToken`; when no explicit token or auth override is supplied they lazily use Google Application Default Credentials. Vertex Gemini and Interactions instead select express mode when `apiKey` or `GOOGLE_VERTEX_API_KEY` is present (explicit `project` or `location` selects ADC over an ambient key). Vertex Chat targets MaaS models through the OpenAI-compatible Chat Completions endpoint, while Vertex Responses targets Grok models and defaults `store` to `false` as required by Vertex. `providers/google-vertex` remains the default alias for `providers/google-vertex/gemini`.
 

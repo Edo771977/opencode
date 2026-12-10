@@ -3,7 +3,15 @@ import { ProgressEvent, type AwaitOptions, type Job, type JobOptions, type Statu
 import { Media } from "./media.js"
 import { requestParser } from "./media-model.js"
 import { isModel, type Model } from "./model.js"
-import { AIError, NativeMetadata, NativeOptions, Usage, type BaseRequest } from "./schema/index.js"
+import {
+  AIError,
+  InvalidProviderOutputError,
+  NativeMetadata,
+  NativeOptions,
+  Usage,
+  type BaseRequest,
+  type NativeOptionsOf,
+} from "./schema/index.js"
 import { AIService } from "./ai-service.js"
 
 // ---------------------------------------------------------------------------
@@ -49,9 +57,7 @@ export type TranscriptionRequest<Model extends TranscriptionModel = Transcriptio
   typeof TranscriptionRequestSchema.Type,
   "model" | "native"
 > &
-  BaseRequest<Model, TranscriptionModelOptions<Model>>
-
-export type TranscriptionModelOptions<Model> = Model extends TranscriptionModel<infer Options> ? Options : never
+  BaseRequest<Model, NativeOptionsOf<Model>>
 
 /** Input accepted by `Transcription.request` and the calls; a `TranscriptionRequest` is also a valid input. */
 export type TranscriptionRequestInput<Model extends TranscriptionModel = TranscriptionModel> = Omit<
@@ -60,7 +66,7 @@ export type TranscriptionRequestInput<Model extends TranscriptionModel = Transcr
 > & {
   /** An asset or plain data with a detectable type: bytes, an `ArrayBuffer`, a `URL`, or a data, http(s) or base64 string. */
   readonly audio: Media.Input
-  readonly native?: NoInfer<TranscriptionModelOptions<Model>>
+  readonly native?: NoInfer<NativeOptionsOf<Model>>
 }
 
 // ---------------------------------------------------------------------------
@@ -132,10 +138,17 @@ export type TranscriptionEvent = Schema.Schema.Type<typeof TranscriptionEvent>
 /** Folds a finished transcription stream into its response. */
 export const collectTranscriptionResponse = (
   events: ReadonlyArray<TranscriptionEvent>,
-): Effect.Effect<TranscriptionResponse> => {
+): Effect.Effect<TranscriptionResponse, AIError> => {
   const finish = events.find((event) => event.type === "finish")
-  // Every transcription protocol's `finish` emits the terminal event or fails, so a completed stream always has one.
-  if (finish === undefined) return Effect.die(new Error("The transcription stream completed without a finish event"))
+  if (finish === undefined)
+    return Effect.fail(
+      new AIError({
+        reason: new InvalidProviderOutputError({
+          message: "The transcription stream completed without a finish event",
+          classification: "incomplete-stream",
+        }),
+      }),
+    )
   const { type: _type, ...transcript } = finish
   return Effect.succeed(new TranscriptionResponse(transcript))
 }
