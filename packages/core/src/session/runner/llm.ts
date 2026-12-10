@@ -381,6 +381,7 @@ const layer = Layer.effect(
           tools: loaded.tools,
           initial: loaded.initial,
           messages: loaded.messages,
+          attachmentPaths: loaded.attachmentPaths,
         })
         const prepared = yield* context.request
           .primary({
@@ -402,6 +403,7 @@ const layer = Layer.effect(
             Effect.map((prepared) => ({
               request: prepared.request,
               options: prepared.options,
+              context: prepared.context,
               retry: prepared.retry,
               executeTool: prepared.executeTool,
             })),
