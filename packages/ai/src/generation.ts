@@ -1,5 +1,5 @@
-import { Clock, Duration, Effect, Option, Schedule, Schema, Stream } from "effect"
-import { AIError, InvalidRequestError, TimeoutError } from "./schema/errors.js"
+import { Cause, Clock, Duration, Effect, Exit, Option, Schedule, Schema, Stream } from "effect"
+import { AIError } from "./schema/errors.js"
 import type { ApiKeyInput } from "./secret.js"
 
 /** Options of a job call by ID (`status`, `result`, `cancel`): the call's own API key wins over the provider's. */
@@ -11,14 +11,14 @@ export interface JobOptions {
  * One status read of a submitted generation. `failed` carries the provider's failure, the same error `result` fails
  * with; `cancelled` and `expired` jobs will never have a result.
  */
-export type Status =
+export type Status<Error = AIError> =
   | {
       readonly status: "running"
       /** Normalized 0..1 when the provider reports progress. */
       readonly progress?: number
     }
   | { readonly status: "completed" }
-  | { readonly status: "failed"; readonly error: AIError }
+  | { readonly status: "failed"; readonly error: Error }
   | { readonly status: "cancelled" }
   | { readonly status: "expired" }
 
@@ -42,13 +42,19 @@ export interface Started<Response> {
   readonly route: Route<Response>
 }
 
-export interface Poll {
-  readonly interval?: Duration.Input
-  readonly timeout?: Duration.Input
+/**
+ * How a queued generation is polled. The Effect API takes any `Duration.Input`, where a number is milliseconds; the
+ * Promise API takes milliseconds.
+ */
+export interface Poll<Time = Duration.Input> {
+  /** Between status reads; 5 seconds by default. */
+  readonly interval?: Time
+  /** For the whole wait; 10 minutes by default. */
+  readonly timeout?: Time
 }
 
-export interface AwaitOptions {
-  readonly poll?: Poll
+export interface AwaitOptions<Time = Duration.Input> {
+  readonly poll?: Poll<Time>
 }
 
 /** `Poll` with its durations parsed and defaults applied. */
@@ -71,7 +77,7 @@ const duration = (name: keyof Poll, input: Duration.Input) =>
     onNone: () =>
       Effect.fail(
         new AIError({
-          reason: new InvalidRequestError({ message: `poll.${name} is not a valid duration: ${String(input)}` }),
+          reason: new AIError.InvalidRequest({ message: `poll.${name} is not a valid duration: ${String(input)}` }),
         }),
       ),
     onSome: Effect.succeed,
@@ -87,20 +93,39 @@ export type Observation = Schema.Schema.Type<typeof ProgressEvent>
 
 const isTerminal = (status: Status) => status.status !== "running"
 
+const CANCEL_TIMEOUT = Duration.seconds(5)
+
+// Best-effort upstream cancellation on abort: interruptible so its own timeout can fire inside an uninterruptible
+// finalizer, bounded so a hung cancel never stalls abort, and ignoring errors so it never masks the original abort.
+const bestEffortCancel = (cancel: Effect.Effect<void, AIError>) =>
+  Effect.interruptible(cancel).pipe(Effect.timeoutOption(CANCEL_TIMEOUT), Effect.ignore)
+
 /** Poll a started generation until it reaches a terminal status, then fetch the result. Fails with a `Timeout` reason on deadline. */
 export const wait = <Response>(
   started: Started<Response>,
   poll: Polling = DEFAULT_POLLING,
-): Effect.Effect<Response, AIError> => {
-  const settled: Effect.Effect<unknown, AIError> = isTerminal(started.status)
-    ? Effect.void
-    : started.route.status.pipe(Effect.repeat({ schedule: Schedule.spaced(poll.interval), until: isTerminal }))
-  return settled.pipe(
-    // Non-completed terminal states also go through `result` so the route can surface its provider failure body.
-    Effect.flatMap(() => started.route.result),
-    Effect.timeoutOrElse({ duration: poll.timeout, orElse: () => timeoutError(started.id, poll.timeout) }),
-  )
-}
+): Effect.Effect<Response, AIError> =>
+  Effect.suspend(() => {
+    let terminal = isTerminal(started.status)
+    const status = started.route.status.pipe(
+      Effect.tap((current) =>
+        Effect.sync(() => {
+          if (isTerminal(current)) terminal = true
+        }),
+      ),
+    )
+    const settled: Effect.Effect<unknown, AIError> = terminal
+      ? Effect.void
+      : status.pipe(Effect.repeat({ schedule: Schedule.spaced(poll.interval), until: isTerminal }))
+    const finish = settled.pipe(
+      // Non-completed terminal states also go through `result` so the route can surface its provider failure body.
+      Effect.flatMap(() => started.route.result),
+      Effect.timeoutOrElse({ duration: poll.timeout, orElse: () => timeoutError(started.id, poll.timeout) }),
+    )
+    const cancel = started.route.cancel
+    if (cancel === undefined) return finish
+    return finish.pipe(Effect.onInterrupt(() => (terminal ? Effect.void : bestEffortCancel(cancel))))
+  })
 
 /**
  * Progress observations of a started generation, then the expanded result. Each poll, each sleep between polls and the
@@ -122,19 +147,33 @@ export const resultEvents = <Response, A>(
           within(started.route.result, started.id, timeout, deadline).pipe(Effect.map(expand)),
         )
         if (isTerminal(started.status)) return result
-        const refresh = within(started.route.status, started.id, timeout, deadline)
+        let terminal = false
+        const refresh = within(started.route.status, started.id, timeout, deadline).pipe(
+          Effect.tap((status) =>
+            Effect.sync(() => {
+              if (isTerminal(status)) terminal = true
+            }),
+          ),
+        )
         const spaced = Schedule.spaced(poll.interval).pipe(
           Schedule.modifyDelay((meta) =>
             Effect.succeed(Duration.min(meta.duration, Duration.millis(Math.max(0, deadline - meta.now)))),
           ),
         )
-        return Stream.fromEffectSchedule(refresh, spaced).pipe(
+        const stream = Stream.fromEffectSchedule(refresh, spaced).pipe(
           Stream.takeUntil(isTerminal),
           Stream.filter((status) => status.status === "running"),
           Stream.map(
             (status): Observation => ({ type: "generation-progress", id: started.id, progress: status.progress }),
           ),
           Stream.concat(result),
+        )
+        const cancel = started.route.cancel
+        if (cancel === undefined) return stream
+        return Stream.onExit(stream, (exit) =>
+          !terminal && (Exit.isSuccess(exit) || Cause.hasInterruptsOnly(exit.cause))
+            ? bestEffortCancel(cancel)
+            : Effect.void,
         )
       }),
     ),
@@ -161,8 +200,9 @@ const within = <A>(effect: Effect.Effect<A, AIError>, id: string, timeout: Durat
 
 const timeoutError = (id: string, timeout: Duration.Duration) =>
   new AIError({
-    reason: new TimeoutError({
+    reason: new AIError.Timeout({
       message: `Generation ${id} did not finish within ${Duration.format(timeout)}`,
+      scope: "poll",
       timeoutMs: Math.min(Number.MAX_SAFE_INTEGER, Math.max(0, Math.ceil(Duration.toMillis(timeout)))),
     }),
   })

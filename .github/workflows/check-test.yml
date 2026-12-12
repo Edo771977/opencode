@@ -3,7 +3,7 @@ name: check-test
 # Pull requests run the fast tier: the affected unit tests on Linux. The full tier — unit tests on Windows, the
 # compiled builds, and the Playwright suites on both OSes — runs on pushes to dev and beta and on nightly and manual
 # runs. A stable release also runs it through release.yml's gate, with the unit tests and browser suites on Linux
-# only.
+# only. A manual dispatch with `packages` set runs only those workspace packages' unit tests on Linux.
 on:
   push:
     branches:
@@ -17,6 +17,10 @@ on:
         description: Run only the quarantined browser tests (packages/app/e2e/QUARANTINE.md)
         type: boolean
         default: false
+      packages:
+        description: Space-separated workspace packages to unit-test on Linux only (skips Windows, builds, and browser suites)
+        type: string
+        default: ""
   workflow_call:
     inputs:
       quarantine:
@@ -48,10 +52,10 @@ env:
   TURBO_SCM_HEAD: ${{ github.sha }}
 
 jobs:
-  # Only the browser suites need this, and pull requests run no browser suites.
+  # Only the browser suites need this, and pull requests and package-scoped dispatches run no browser suites.
   affected:
     name: affected packages
-    if: ${{ !github.event.pull_request.draft && github.event_name != 'pull_request' }}
+    if: ${{ !github.event.pull_request.draft && github.event_name != 'pull_request' && !inputs.packages }}
     runs-on: ubuntu-latest
     outputs:
       e2e: ${{ steps.packages.outputs.app }}
@@ -84,10 +88,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Pull requests and the release gate run Linux only; Windows runs the same tests on pushes and nightly runs.
-        # The release gate skips Windows while Bun crashes in the file watcher on Windows runners in about one run
-        # in five.
-        settings: ${{ fromJSON((github.event_name == 'pull_request' || inputs.release_gate) && '[{"name":"linux","host":"ubuntu-latest"}]' || '[{"name":"linux","host":"ubuntu-latest"},{"name":"windows","host":"windows-latest"}]') }}
+        # Pull requests, the release gate, and package-scoped dispatches run Linux only; Windows runs the same tests
+        # on pushes and full nightly/manual runs. The release gate skips Windows while Bun crashes in the file watcher
+        # on Windows runners in about one run in five.
+        settings: ${{ fromJSON((github.event_name == 'pull_request' || inputs.release_gate || inputs.packages) && '[{"name":"linux","host":"ubuntu-latest"}]' || '[{"name":"linux","host":"ubuntu-latest"},{"name":"windows","host":"windows-latest"}]') }}
     runs-on: ${{ matrix.settings.host }}
     defaults:
       run:
@@ -98,7 +102,7 @@ jobs:
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
           # Pull requests diff against the merge's first parent; pushes diff against the previous dev head.
-          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 0 }}
+          fetch-depth: ${{ (github.event_name == 'pull_request' || inputs.packages) && 2 || 0 }}
 
       - name: Setup Node
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
@@ -109,11 +113,11 @@ jobs:
         uses: ./.github/actions/setup-bun
 
       - name: Test Effect simplification rules
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && !inputs.packages
         run: bun run test:effect-simplification-rules
 
       - name: Check Effect simplifications
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && !inputs.packages
         run: bun run lint:effect-simplifications
 
       - name: Configure git identity
@@ -188,6 +192,27 @@ jobs:
           # One failing package must not stop the others: on hosted runners a single timing-sensitive
           # upstream test fails now and then, and stopping there hid every result after it. The job
           # still fails; it now shows every failure of the run at once.
+          if [ -n "$PACKAGES" ]; then
+            if [[ "$PACKAGES" == *$'\n'* ]]; then
+              echo "::error::packages input must be a single line of space-separated package names" >&2
+              exit 1
+            fi
+            read -r -a pkgs <<< "$PACKAGES"
+            if [ "${#pkgs[@]}" -eq 0 ]; then
+              echo "::error::packages input must name at least one workspace package" >&2
+              exit 1
+            fi
+            filters=()
+            for pkg in "${pkgs[@]}"; do
+              if [[ ! "$pkg" =~ ^@[a-z0-9-]+/[a-z0-9-]+$ ]]; then
+                echo "::error::invalid workspace package name: $pkg" >&2
+                exit 1
+              fi
+              filters+=(--filter="$pkg")
+            done
+            GITHUB_ACTIONS=false bun turbo test "${filters[@]}" --concurrency=$concurrency --continue=dependencies-successful 2>&1 | tee "$log"
+            exit 0
+          fi
           if [ "$AFFECTED" = "true" ]; then
             GITHUB_ACTIONS=false bun turbo test --affected --concurrency=$concurrency --continue=dependencies-successful 2>&1 | tee "$log"
             exit 0
@@ -195,6 +220,17 @@ jobs:
           GITHUB_ACTIONS=false bun turbo test --concurrency=$concurrency --continue=dependencies-successful 2>&1 | tee "$log"
         env:
           OPENCODE_EXPERIMENTAL_DISABLE_FILEWATCHER: ${{ runner.os == 'Windows' && 'true' || 'false' }}
+          PACKAGES: ${{ inputs.packages }}
+
+      - name: Run model-based tests
+        if: runner.os == 'Linux' && !inputs.packages
+        timeout-minutes: 10
+        run: |
+          if [ "$AFFECTED" = "true" ]; then
+            bun turbo test:tear --affected
+            exit 0
+          fi
+          bun turbo test:tear
 
       - name: Summarize test failures
         # The full suite prints thousands of lines and a failure lands wherever its package ran, often
@@ -227,12 +263,12 @@ jobs:
           done
 
       - name: Verify packed codemode package
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && !inputs.packages
         working-directory: packages/codemode
         run: bun run pack
 
       - name: Verify packed workerd SDK
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && !inputs.packages
         timeout-minutes: 15
         run: |
           if [ "$AFFECTED" = "true" ]; then
@@ -241,20 +277,25 @@ jobs:
           fi
           bun turbo verify:package --filter=@opencode/sdk
 
+      - name: Install Rust toolchain
+        if: runner.os == 'Linux' && !inputs.packages
+        working-directory: packages/cli-rs
+        run: rustup toolchain install
+
       - name: Check generated client
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && !inputs.packages
         working-directory: packages/client
         run: bun run check:generated
 
       - name: Check generated OpenAPI document
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && !inputs.packages
         working-directory: packages/protocol
         run: bun run check:generated
 
   build:
     name: build (${{ matrix.settings.name }})
     # Compiling the CLI and smoke-testing its service lifecycle is part of the full tier.
-    if: ${{ !inputs.quarantine && github.event_name != 'pull_request' && !github.event.pull_request.draft }}
+    if: ${{ !inputs.quarantine && !inputs.packages && github.event_name != 'pull_request' && !github.event.pull_request.draft }}
     strategy:
       fail-fast: false
       matrix:
@@ -433,7 +474,7 @@ jobs:
   e2e:
     name: e2e (${{ matrix.os }})
     needs: [affected, e2e-suite]
-    if: ${{ !cancelled() && !inputs.quarantine && github.event_name != 'pull_request' && !github.event.pull_request.draft }}
+    if: ${{ !cancelled() && !inputs.quarantine && !inputs.packages && github.event_name != 'pull_request' && !github.event.pull_request.draft }}
     strategy:
       fail-fast: false
       matrix:
