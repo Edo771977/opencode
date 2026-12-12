@@ -88,6 +88,16 @@ export const Picker = {
   ),
 }
 
+/** With Go onboarding, OpenCode Go is listed before it's connected and opens the Go dialog. */
+export const PickerGoListed = {
+  args: { arm: "on", desktop: true },
+  render: (args: { arm: "on" | "off"; desktop: boolean }) => (
+    <DialogLabRuntime flags={["go_onboarding"]} arm={args.arm} desktop={args.desktop}>
+      <ConnectProviderDialogLab />
+    </DialogLabRuntime>
+  ),
+}
+
 export const ChooseMethod = {
   render: renderConnection("opencode"),
 }
