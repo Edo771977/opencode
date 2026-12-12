@@ -8764,6 +8764,17 @@ describe("a step on another model than the session's", () => {
 // permission decides whether degrading asks or stops instead. Prices are known, so the spend each
 // step adds is exact: a hundred thousand input tokens cost one dollar on the session model and ten
 // cents on the small one.
+// A budget ending is a last step: it keeps the tool definitions for the provider's cache and closes with the stop
+// prompt, while the step refuses tool calls.
+const endsOnBudget = (request: LLMRequest | undefined) => {
+  const last = request?.messages.at(-1)
+  return (
+    request?.toolChoice === undefined &&
+    last?.role === "assistant" &&
+    JSON.stringify(last.content).includes("SPENDING LIMIT REACHED")
+  )
+}
+
 describe("an agent with a budget", () => {
   const costly = (text: string, id: string) => TestLLM.textWithUsage(text, id, 100_000)
   const costlyTool = (id: string) =>
@@ -8817,13 +8828,13 @@ describe("an agent with a budget", () => {
     yield* s.runPrompt("One")
 
     expect(s.requests).toHaveLength(2)
-    expect(s.requests[0]?.toolChoice).toBeUndefined()
-    expect(s.requests[1]?.toolChoice).toEqual({ type: "none" })
+    expect(endsOnBudget(s.requests[0])).toBe(false)
+    expect(endsOnBudget(s.requests[1])).toBe(true)
     expect(sent(s.requests[1])).toContain("SPENDING LIMIT REACHED")
 
     yield* s.llm.push(TestLLM.text("Fresh", "fresh"))
     yield* s.runPrompt("Two")
-    expect(s.requests[2]?.toolChoice).toBeUndefined()
+    expect(endsOnBudget(s.requests[2])).toBe(false)
   })
 
   scenario("counts runtime-written input as part of the request it continues", function* (s) {
@@ -8837,7 +8848,7 @@ describe("an agent with a budget", () => {
     yield* s.session.synthetic({ sessionID, text: "Background result", resume: false })
     yield* s.resume
 
-    expect(s.requests[1]?.toolChoice).toEqual({ type: "none" })
+    expect(endsOnBudget(s.requests[1])).toBe(true)
   })
 
   scenario("asks once per request past the budget, and an authorized request keeps its model and tools", function* (s) {
@@ -8852,7 +8863,7 @@ describe("an agent with a budget", () => {
     expect(s.budgetQuestions).toHaveLength(1)
     expect(s.budgetQuestions[0]).toMatchObject({ action: "budget", named: true })
     expect(s.requests.slice(1).map((request) => request.model)).toEqual([model, model])
-    expect(s.requests.slice(1).map((request) => request.toolChoice)).toEqual([undefined, undefined])
+    expect(s.requests.slice(1).map(endsOnBudget)).toEqual([false, false])
 
     yield* s.llm.push(TestLLM.text("Again", "again"))
     yield* s.runPrompt("Three")
@@ -8870,7 +8881,7 @@ describe("an agent with a budget", () => {
     yield* s.runPrompt("Two")
 
     expect(s.requests).toHaveLength(2)
-    expect(s.requests[1]?.toolChoice).toEqual({ type: "none" })
+    expect(endsOnBudget(s.requests[1])).toBe(true)
     expect(s.requests[1]?.model).toEqual(model)
     expect(sent(s.requests[1])).toContain("too expensive, stop here")
   })
@@ -8886,7 +8897,7 @@ describe("an agent with a budget", () => {
     yield* s.llm.push(TestLLM.text("Summary", "summary-three"))
     yield* s.runPrompt("Three")
 
-    expect(s.requests.slice(1).map((request) => request.toolChoice)).toEqual([{ type: "none" }, { type: "none" }])
+    expect(s.requests.slice(1).map(endsOnBudget)).toEqual([true, true])
     expect(s.budgetQuestions).toHaveLength(0)
   })
 
@@ -8900,7 +8911,7 @@ describe("an agent with a budget", () => {
     yield* s.runPrompt("Two")
 
     expect(s.budgetQuestions).toHaveLength(0)
-    expect(sent(s.requests[1])).toContain("MAXIMUM STEPS REACHED")
+    expect(sent(s.requests[1])).toContain("This is your last step: tools won't run.")
   })
 
   scenario("runs the ceiling's summary on the agent's own model, not the one it degraded to", function* (s) {
@@ -8910,7 +8921,7 @@ describe("an agent with a budget", () => {
     yield* s.runPrompt("One")
 
     expect(s.requests.map((request) => request.model)).toEqual([model, model])
-    expect(s.requests[1]?.toolChoice).toEqual({ type: "none" })
+    expect(endsOnBudget(s.requests[1])).toBe(true)
     expect(yield* notices(s)).toHaveLength(0)
   })
 })
