@@ -226,7 +226,8 @@ const layer = Layer.effect(
       const delegate =
         !Permission.Policy.isActionDenied(policy, "subagent") &&
         (yield* SubagentDepth.reached(session, store, config)) === undefined
-      if (!delegate) available.hidden.add("subagent")
+      // The fork's fan-out delegates the same way, so it goes with `subagent`.
+      if (!delegate) ["subagent", "subagent_parallel"].forEach((tool) => available.hidden.add(tool))
       const tools = yield* registry.snapshot(policy, {
         mode,
         services,

@@ -324,6 +324,8 @@ describe("agent()", () => {
       const child = requests.find((request) => request.model.id === "reviewer")!
       expect(toolNames(parent)).toContain("subagent")
       expect(toolNames(child)).not.toContain("subagent")
+      expect(toolNames(parent)).toContain("subagent_parallel")
+      expect(toolNames(child)).not.toContain("subagent_parallel")
       expect(JSON.stringify(parent.system)).toContain("await agent(")
       expect(JSON.stringify(child.system)).toContain("## llm() in Code Mode")
       expect(JSON.stringify(child.system)).not.toContain("await agent(")
