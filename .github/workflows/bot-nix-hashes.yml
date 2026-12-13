@@ -110,6 +110,8 @@ jobs:
   # Desktop FODs (Cargo git sources, Ghostty tarball, Zig archives, Ghostty Zig package cache) are all
   # platform-independent fixed-output derivations and take ~15-20s on a single Linux runner with zero Rust compilation.
   hash-desktop:
+    # Blacksmith runners exist only upstream, as for `hash`.
+    if: github.repository == 'anomalyco/opencode'
     runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 15
 
