@@ -131,7 +131,7 @@ impl ServerPeer {
     /// Approximate heap bytes retained by queued SSE events (`stream.events`, `stream.pending`)
     /// and member `heard` queues on this peer, deduplicating shared `Rc<Heard>` / `Arc<str>`
     /// pointers against `seen`.
-    pub(crate) fn stream_backlog_bytes(&self, seen: &mut HashSet<usize>) -> usize {
+    #[cfg(feature = "perf-monitor")] pub(crate) fn stream_backlog_bytes(&self, seen: &mut HashSet<usize>) -> usize {
         let mut total = self.stream.events.estimated_bytes_dedup(seen);
         if let Ok(pending) = self.stream.pending.try_borrow() {
             total = total
@@ -240,10 +240,10 @@ impl Link {
     }
 
     /// Shared [`ServerPeer`] pointer identity for deduplicating memory accounting across servers.
-    pub(crate) fn peer_id(&self) -> Option<usize> { self.peer.as_ref().map(|p| Rc::as_ptr(p) as usize) }
+    #[cfg(feature = "perf-monitor")] pub(crate) fn peer_id(&self) -> Option<usize> { self.peer.as_ref().map(|p| Rc::as_ptr(p) as usize) }
 
     /// Approximate heap bytes retained by this link's shared peer stream queues (`0` before join).
-    pub(crate) fn stream_backlog_bytes(&self, seen: &mut HashSet<usize>) -> usize {
+    #[cfg(feature = "perf-monitor")] pub(crate) fn stream_backlog_bytes(&self, seen: &mut HashSet<usize>) -> usize {
         self.peer.as_ref().map_or(0, |p| p.stream_backlog_bytes(seen))
     }
 
@@ -315,6 +315,16 @@ impl Link {
             Some(peer) => { let vault = peer.vault.try_borrow().ok()?; (vault.at == At::Home).then(|| read(&vault.data)) }
             None => { let local = self.local.try_borrow().ok()?; Some(read(&local)) }
         }
+    }
+
+    /// Reads parked `ServerData` auxiliary stores without swapping or subscribing.
+    #[cfg(feature = "perf-monitor")]
+    #[allow(clippy::type_complexity)]
+    pub(crate) fn with_breakdown_extra<R>(
+        &self,
+        f: impl FnOnce(&crate::recent_page::Page, &crate::events::TranscriptEdits, &HashSet<String>, &crate::stop::Stops, &HashSet<(String, String)>, (&[Pending], usize), &crate::send_failed::Log) -> R,
+    ) -> Option<R> {
+        self.with_vault_data(|d| { let p = Tracked::untracked(&d.pending); f(Tracked::untracked(&d.recent_page), &d.transcript_edits, Tracked::untracked(&d.running), Tracked::untracked(&d.stops), Tracked::untracked(&d.requests), (p.as_slice(), p.capacity()), Tracked::untracked(&d.unsent)) })
     }
 
     /// Reads this parked server's navigation session-list cells without swapping or subscribing

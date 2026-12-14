@@ -3,6 +3,7 @@
 pub use opencode_feature_mentions::*;
 
 use std::borrow::Cow;
+#[cfg(feature = "perf-monitor")]
 use std::collections::HashSet;
 
 use opencode_kernel::{Feature, KernelBuilder, Slot};
@@ -19,6 +20,7 @@ static SESSION_REFS: Slot<refs::Lookups> = Slot::new();
 
 /// Approximate heap bytes retained by [`MENTIONS`] and [`SESSION_REFS`], deduplicating shared
 /// session interner handles via `seen_bytes`.
+#[cfg(feature = "perf-monitor")]
 pub(crate) fn estimated_bytes(
     app: &App,
     seen_bytes: &mut HashSet<usize>,
@@ -359,7 +361,7 @@ impl Feature<App> for MentionsFeature {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 mod chip_stories {
     //! Timeline › Session chips (scene `session-chips`): a reply naming its subagent's session id
     //! as plain text and in inline code, one the server doesn't have, and the same id in a code
