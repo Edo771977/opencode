@@ -4,8 +4,9 @@
 //   bun E.4-stash.ts <ts-root> <state>    stdin: [op]; the real PromptStashProvider on <state>
 //
 // An op is {list: true}, which prints the entries' texts, {push: prompt}, {pop: true}, which prints the
-// popped text or null, or {remove: index}, which removes the entry at that index of the list. The provider loads
-// <state>/prompt-stash.jsonl first. Prints one JSON array of results.
+// popped text or null, or {remove: index}, which removes the entry at that index of the list. The provider
+// loads <state>/prompt-stash.jsonl first, which rewrites the file as TypeScript serializes it. Each change
+// reads and writes the file under its lock and settles once written. Prints one JSON array of results.
 
 import { mount } from "../lib/provider"
 
@@ -27,15 +28,21 @@ const { app, value: stash } = await mount<{
   state,
   worktree: state,
 })
-// Each edit reads, changes and writes the file under the lock the Rust TUI takes, and settles once written.
-await stash.loaded
 
 const output: unknown[] = []
-for (const op of ops) {
-  if (op.list) output.push(stash.list().map((entry) => entry.prompt.text))
-  if (op.push) await stash.push({ prompt: op.push })
-  if (op.pop) output.push((await stash.pop())?.prompt.text ?? null)
-  if (op.remove !== undefined) await stash.remove(stash.list()[op.remove])
+// The provider watches <state> until the renderer goes: a failed op must still end the process, not hang the test.
+try {
+  await stash.loaded
+  for (const op of ops) {
+    if (op.list) output.push(stash.list().map((entry) => entry.prompt.text))
+    if (op.push) await stash.push({ prompt: op.push })
+    if (op.pop) output.push((await stash.pop())?.prompt.text ?? null)
+    if (op.remove !== undefined) {
+      const entry = stash.list()[op.remove]
+      if (entry) await stash.remove(entry)
+    }
+  }
+} finally {
+  app.renderer.destroy()
 }
-app.renderer.destroy()
 console.log(JSON.stringify(output))
