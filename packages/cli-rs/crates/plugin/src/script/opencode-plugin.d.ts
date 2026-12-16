@@ -1478,6 +1478,7 @@ declare module "opencode:plugin" {
     experimental?: {
       portable_shell_scanner?: boolean
       codemode_vm?: boolean
+      session_tools?: boolean
       all_flags?: boolean
       todo?: boolean
       media_blob?: boolean
@@ -1488,6 +1489,7 @@ declare module "opencode:plugin" {
       model_speeds?: boolean
       full_codemode?: boolean
       codemode_wait?: boolean
+      subagent_join?: boolean
       codemode_repl?: boolean
       codemode_shell_timeout?: boolean
       codemode_agents?: boolean
@@ -1497,7 +1499,6 @@ declare module "opencode:plugin" {
       opencode_api?: boolean
       idle_compaction?: boolean
       compaction_jobs?: boolean
-      session_tools?: boolean
       sqlite_fts?: boolean
       portkey?: boolean
       bifrost?: boolean
@@ -1505,6 +1506,7 @@ declare module "opencode:plugin" {
       browser_stream_tunnel?: boolean
       rich_media?: boolean
       mcp_apps?: boolean
+      no_project?: boolean
       sidebar_multi_select?: boolean
       env_secrets?: boolean
       video_generate?: boolean | {
@@ -1615,6 +1617,9 @@ declare module "opencode:plugin" {
     options?: Record<string, unknown>
   }
 
+  /** How to read the gateway's model list: `openai` reads model IDs, `openrouter` also limits, modalities, tool and reasoning support and prices, `litellm` reads LiteLLM's `/v1/model/info`. */
+  export type ConfigProviderDiscoveryFormat = "openai" | "openrouter" | "litellm"
+
   export type ConfigProviderEncoded = {
     canonical?: ProviderID
     name?: string
@@ -1625,6 +1630,10 @@ declare module "opencode:plugin" {
     headers?: Record<string, string>
     body?: Record<string, unknown>
     identity?: string
+    discovery?: {
+      format: ConfigProviderDiscoveryFormat
+      path?: string
+    }
     models?: Record<string, ConfigModelEncoded>
   }
 
@@ -2436,6 +2445,7 @@ declare module "opencode:plugin" {
     progress?: JobProgress
     shellID: string
     command: string
+    persistent?: boolean
   }
 
   export type JobStatus = "running" | "completed" | "error" | "cancelled"
@@ -2749,6 +2759,7 @@ declare module "opencode:plugin" {
     experimental?: {
       speed?: ModelSpeed
       promotion?: ModelPromotion
+      defaultVariant?: string
     }
     time: {
       released: number
@@ -5217,6 +5228,9 @@ declare module "opencode:plugin" {
           status?: "running" | "completed" | "error" | "cancelled"
           descendants?: boolean
         }) => Promise<JobInfo[]>
+      }
+      location: {
+        scratch: (input?: {}) => Promise<LocationPublicRef>
       }
       machine: {
         add: (input: {
