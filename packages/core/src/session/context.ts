@@ -1,5 +1,6 @@
 export * as SessionContext from "./context.js"
 
+import type { Message } from "@opencode/ai/effect"
 import { Model } from "../model.js"
 import { Permission } from "../permission.js"
 import { Context, Effect, Layer } from "effect"
@@ -77,6 +78,11 @@ export interface Loaded {
 export interface Interface {
   /** Selects the Session, agent, instructions, and tools used by subsequent work. */
   readonly select: (sessionID: SessionSchema.ID) => Effect.Effect<Selection, AgentNotFoundError>
+  /** Replay a primary checkpoint without tool or instruction preflight. A skipped native checkpoint returns undefined. */
+  readonly replay: (
+    sessionID: SessionSchema.ID,
+    checkpoint: SessionMessage.ID,
+  ) => Effect.Effect<ReadonlyArray<Message> | undefined, AgentNotFoundError | SessionRunnerModel.Error>
   /**
    * Resolves the model and active history for that selection. `small` puts the step on the small
    * model whatever the agent says, which is how an agent past its budget degrades.
@@ -188,15 +194,24 @@ const layer = Layer.effect(
       return { agent, primary, selected }
     })
 
-    const select = Effect.fn("SessionContext.select")(function* (sessionID: SessionSchema.ID) {
+    const selectSession = Effect.fnUntraced(function* (sessionID: SessionSchema.ID) {
       const session = yield* store.get(sessionID)
       if (!session) return yield* Effect.die(new Error(`Session not found: ${sessionID}`))
       if (session.location.directory !== location.directory || session.location.workspaceID !== location.workspaceID)
         return yield* Effect.interrupt
+      return session
+    })
 
-      yield* mcpTools.flush
+    const selectAgent = Effect.fnUntraced(function* (session: SessionSchema.Info) {
       const agent = yield* agents.select(session.agent)
       if (!agent.info) return yield* new AgentNotFoundError({ sessionID: session.id, agent: session.agent ?? agent.id })
+      return { ...agent, info: agent.info }
+    })
+
+    const select = Effect.fn("SessionContext.select")(function* (sessionID: SessionSchema.ID) {
+      const session = yield* selectSession(sessionID)
+      yield* mcpTools.flush
+      const agent = yield* selectAgent(session)
       // Session permissions narrow discovery the same way they narrow the tool snapshot.
       const policy = Permission.Policy.fromRules(agent.info.permissions, session.permissions ?? [])
       const [selected, hasWebSearch, fullCodeMode, replFlag, opencodeApi, agentsFlag, agentsImplementation] =
@@ -257,7 +272,7 @@ const layer = Layer.effect(
       )
       return {
         session,
-        agent: { ...agent, info: agent.info },
+        agent,
         // Ordered from most to least shared across sessions so the baseline stays a reusable
         // prompt-cache prefix: user-level catalog and guidance, then project instructions, then
         // the date and environment, which vary by day and directory.
@@ -331,33 +346,47 @@ const layer = Layer.effect(
       return primary
     })
 
+    // Resolved here rather than at the request, so that the history, the compaction ceiling, the
+    // prompt estimate, the request and its cost all follow the model that answers the step.
+    const primary = Effect.fnUntraced(function* (
+      session: SessionSchema.Info,
+      agent: Selection["agent"],
+      instructions?: Instructions.List,
+      small?: boolean,
+    ) {
+      // The small model still answers the agent's primary request, so plugins see it as one.
+      const request = { kind: "primary", agent: agent.id } as const
+      const sessionModel = yield* resolveModel(session, request)
+      const model = agent.info.small || small ? yield* resolveSmall(session, sessionModel, request) : sessionModel
+      const history = yield* SessionHistory.entriesForRunner(db, session.id, instructions, model)
+      const messages = history.entries.map((entry) => entry.message)
+      return { model, initial: history.initial, messages, attachmentPaths: yield* attachmentPaths(messages) }
+    })
+
+    const replay = Effect.fn("SessionContext.replay")(function* (
+      sessionID: SessionSchema.ID,
+      checkpoint: SessionMessage.ID,
+    ) {
+      const session = yield* selectSession(sessionID)
+      const agent = yield* selectAgent(session)
+      const loaded = yield* primary(session, agent)
+      if (loaded.messages[0]?.id !== checkpoint) return
+      return SessionModelRequest.replay(loaded).messages
+    })
+
     const load = Effect.fn("SessionContext.load")(function* (
       selection: Selection,
       options?: { readonly small?: boolean },
     ) {
-      // The small model still answers the agent's primary request, so plugins see it as one.
-      const request = { kind: "primary", agent: selection.agent.id } as const
-      const primary = yield* resolveModel(selection.session, request)
-      // Resolved here rather than at the request, so that the history, the compaction ceiling, the
-      // prompt estimate, the request and its cost all follow the model that answers the step.
-      const model =
-        selection.agent.info.small || options?.small
-          ? yield* resolveSmall(selection.session, primary, request)
-          : primary
-      const history = yield* SessionHistory.entriesForRunner(db, selection.session.id, selection.instructions, model)
-      const messages = history.entries.map((entry) => entry.message)
       return {
         session: selection.session,
         agent: selection.agent,
-        model,
-        initial: history.initial,
-        messages,
         tools: selection.tools,
-        attachmentPaths: yield* attachmentPaths(messages),
+        ...(yield* primary(selection.session, selection.agent, selection.instructions, options?.small)),
       }
     })
 
-    return Service.of({ select, load, attachmentPaths, resolveModel, selectTitle, request })
+    return Service.of({ select, load, replay, attachmentPaths, resolveModel, selectTitle, request })
   }),
 )
 
