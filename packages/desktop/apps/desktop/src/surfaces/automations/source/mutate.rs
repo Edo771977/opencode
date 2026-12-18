@@ -1,15 +1,15 @@
-//! Automations mutations (pause/resume/run/delete) and fixture seeding.
+//! Automations mutations (pause/resume/run/edit/delete) and fixture seeding.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use opencode_kit::model::{AutomationInfo, AutomationStatus};
+use opencode_kit::model::{AutomationExpiry, AutomationInfo, AutomationStatus, AutomationUpdate};
 use opencode_kit::servers::ServerKey;
 use rune::Tx;
 
 use super::super::DeleteModal;
-use super::{AUTOMATIONS, BgResult, CmdOffer, Entry, FetchPhase, ProbeToken, ServerState, spawn_bg};
-use crate::App;
+use super::super::host::AutomationsHost;
+use super::{BgResult, CmdOffer, Entry, FetchEvent, FetchPhase, ProbeToken, ServerState, spawn_bg, step_fetch};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Operation {
@@ -33,16 +33,16 @@ pub enum MutatePhase {
 
 /// Whether `entry` is currently running (reported by the server or triggered via `Run now` before
 /// the server's next list response arrives, `packages/app/src/automations/model.ts`, `opencode#68521`).
-pub fn is_running(s: &App, entry: &Entry) -> bool {
+pub fn is_running(s: &dyn AutomationsHost, entry: &Entry) -> bool {
     entry.row.running
         || matches!(
-            &s.kernel.slots.get(&AUTOMATIONS).mutate,
+            &s.automations().mutate,
             MutatePhase::Pending { key, op: Operation::Run, .. } if *key == entry.key
         )
 }
 
-pub fn mutate(s: &mut App, entry: &Entry, op: Operation, tx: &mut Tx) {
-    let st = s.kernel.slots.get(&AUTOMATIONS);
+pub fn mutate(s: &mut dyn AutomationsHost, entry: &Entry, op: Operation, tx: &mut Tx) {
+    let st = s.automations();
     if !matches!(st.mutate, MutatePhase::Idle) {
         return;
     }
@@ -64,7 +64,7 @@ pub fn mutate(s: &mut App, entry: &Entry, op: Operation, tx: &mut Tx) {
         entry.key.clone(),
     );
     let (results, has_results) = {
-        let st = s.kernel.slots.get_mut(&AUTOMATIONS);
+        let st = s.automations_mut();
         st.mutate = MutatePhase::Pending {
             key,
             server: srv_key.clone(),
@@ -77,7 +77,7 @@ pub fn mutate(s: &mut App, entry: &Entry, op: Operation, tx: &mut Tx) {
         "automation-mutate",
         results,
         has_results,
-        (*s.waker).clone(),
+        s.waker(),
         Box::pin(async move {
             let res = match op {
                 Operation::Pause => server
@@ -110,13 +110,75 @@ pub fn mutate(s: &mut App, entry: &Entry, op: Operation, tx: &mut Tx) {
             }
         }),
     ) {
-        s.kernel.slots.get_mut(&AUTOMATIONS).mutate = MutatePhase::Idle;
+        s.automations_mut().mutate = MutatePhase::Idle;
     }
 }
 
-fn apply_fixture_mutation(s: &mut App, server: &ServerKey, id: &str, op: Operation) {
-    let now_ms = *s.now_ms;
-    let st = s.kernel.slots.get_mut(&AUTOMATIONS);
+/// Sends an edit dialog's `update` for automation `id`; the answer lands as [`BgResult::Edited`].
+/// False when there is no connection to send it on.
+pub fn send_edit(s: &mut dyn AutomationsHost, server: &ServerKey, id: String, update: AutomationUpdate, token: ProbeToken) -> bool {
+    let st = s.automations();
+    let Some(conn) = st.servers.get(server).and_then(|v| v.server.clone()) else {
+        return false;
+    };
+    let (results, has_results) = (Arc::clone(&st.results), Arc::clone(&st.has_results));
+    spawn_bg(
+        "automation-edit",
+        results,
+        has_results,
+        s.waker(),
+        Box::pin(async move {
+            let res = conn
+                .update_automation(&id, &update)
+                .await
+                .map(|o| o.map(Box::new))
+                .map_err(|e| e.message().map_or_else(|| e.to_string(), str::to_owned));
+            BgResult::Edited { token, res }
+        }),
+    )
+}
+
+/// Puts a saved edit's row in place and refetches for the schedule the server worked out.
+pub fn apply_edit(s: &mut dyn AutomationsHost, server: &ServerKey, id: &str, row: Option<Box<AutomationInfo>>) {
+    let st = s.automations_mut();
+    let Some(srv) = st.servers.get_mut(server) else {
+        return;
+    };
+    if let Some(row) = row
+        && let Some(slot) = srv.rows.iter_mut().find(|r| r.id == id)
+    {
+        *slot = *row;
+    }
+    step_fetch(&mut srv.phase, FetchEvent::Mutated);
+    st.note_rows_changed();
+}
+
+/// A fixture's edit: the row with `update` applied, its next run worked out in UTC.
+pub fn fixture_edit(s: &dyn AutomationsHost, server: &ServerKey, id: &str, update: &AutomationUpdate) -> Option<Box<AutomationInfo>> {
+    let mut row = s.automations().servers.get(server)?.rows.iter().find(|r| r.id == id)?.clone();
+    let now = s.now_ms();
+    if let Some(name) = &update.name {
+        row.name.clone_from(name);
+    }
+    if let Some(trigger) = &update.trigger {
+        row.trigger = trigger.clone();
+        row.next_due_at = super::super::edit::fixture_next_run(trigger, now);
+    }
+    if let Some(action) = &update.action {
+        row.action = action.clone();
+    }
+    match &update.expires {
+        Some(AutomationExpiry::Never) => row.expires = None,
+        Some(AutomationExpiry::At(at)) => row.expires = super::super::format::parse_iso_instant(at, "UTC"),
+        None => {}
+    }
+    row.time.updated = now;
+    Some(Box::new(row))
+}
+
+fn apply_fixture_mutation(s: &mut dyn AutomationsHost, server: &ServerKey, id: &str, op: Operation) {
+    let now_ms = s.now_ms();
+    let st = s.automations_mut();
     let Some(srv) = st.servers.get_mut(server) else {
         return;
     };
@@ -138,8 +200,8 @@ fn apply_fixture_mutation(s: &mut App, server: &ServerKey, id: &str, op: Operati
     st.delete_modal = DeleteModal::Closed;
 }
 
-pub fn seed_fixture(s: &mut App, rows: Vec<AutomationInfo>, offered_dirs: &[&str]) {
-    let key = crate::servers::runtime::active(s).clone();
+pub fn seed_fixture(s: &mut dyn AutomationsHost, rows: Vec<AutomationInfo>, offered_dirs: &[&str]) {
+    let key = s.active_server().clone();
     let commands = offered_dirs
         .iter()
         .map(|d| ((*d).to_owned(), CmdOffer::Offered))
@@ -150,12 +212,12 @@ pub fn seed_fixture(s: &mut App, rows: Vec<AutomationInfo>, offered_dirs: &[&str
         ServerState {
             server: None,
             endpoint_token: ProbeToken::new(),
-            phase: FetchPhase::Loaded { last_at: *s.clock },
+            phase: FetchPhase::Loaded { last_at: s.clock() },
             rows,
             commands,
         },
     );
-    let st = s.kernel.slots.get_mut(&AUTOMATIONS);
+    let st = s.automations_mut();
     st.fixture_mode = true;
     st.servers = servers;
     st.note_rows_changed();
@@ -166,4 +228,5 @@ pub fn seed_fixture(s: &mut App, rows: Vec<AutomationInfo>, offered_dirs: &[&str
     st.folds = Default::default();
     st.mutate = MutatePhase::Idle;
     st.delete_modal = DeleteModal::Closed;
+    st.edit = super::super::edit::Edit::Closed;
 }
