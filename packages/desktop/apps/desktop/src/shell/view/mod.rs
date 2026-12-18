@@ -146,12 +146,13 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
     let touch = cx.touch_controls();
     session_view::style::set_pointer(cx.hover_none(), touch);
     // Desktop's `(max-width: 767px)`: desktop reads only `"zoom"` width clamped at 768 pt (zero
-    // height subscription so short desktop windows never rebuild per pixel). Touch viewports read
-    // Rune's pre-keyboard `unoccluded_viewport_size()` (already in zoomed view points) so phones
-    // rotated to landscape (`932×430`) stay narrow at full width and `resizes-content` tablet
-    // keyboards never flip wide -> narrow mid-typing.
+    // height subscription so short desktop windows never rebuild per pixel). Web touch viewports
+    // read Rune's pre-keyboard `unoccluded_viewport_size()` (already in zoomed view points) so
+    // rotated phones (`932×430`) stay narrow; native desktop omits the height check because
+    // Windows leaves `unoccluded_viewport_size()` equal to the live window size, so a docked touch
+    // keyboard shrinking height below 500 pt must not collapse Sidebar layout into narrow mode.
     let was_narrow = s.layout.narrow.is_narrow();
-    let measured = if touch {
+    let measured = if cfg!(target_arch = "wasm32") && touch {
         let (uw, uh) = cx.unoccluded_viewport_size();
         if uw.is_finite() && uw > 0.0 { s.layout.narrow.measure_viewport(uw, uh, true) } else { was_narrow }
     } else {
@@ -290,7 +291,7 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
             } else {
                 #[cfg(not(target_arch = "wasm32"))]
                 crate::dictation::window_left(s, false, tx);
-                changed |= crate::key_sequence::disarm_leader(s, tx) | crate::panels::disarm_close_guard(s);
+                changed |= crate::key_sequence::disarm_on_blur(s, tx) | crate::panels::disarm_close_guard(s);
                 crate::tabs::navigation::cancel(s);
                 *crate::shell::navigation::state(s).deferred_focus.borrow_mut() = crate::shell::navigation::DeferredFocus::Idle;
                 #[cfg(not(target_arch = "wasm32"))]
@@ -652,7 +653,7 @@ fn shell(s: &App, cx: &mut Cx<App>, zoom: f32) -> El {
     if side_tabs && chrome().sidebar_header() {
         root = root.child(sidebar_toggle(s, p, *s.sidebar_open, w));
     }
-    let foot_clear = sb.foot_clear;
+    let foot_clear = safe_area::shell_foot_clear(sb.foot_clear, kb, chrome(), cx);
     // Full-width row hosting `window-main` + optional `window.right` below the pinned titlebar band.
     // `window-main` MUST omit `.w_full()`: in Taffy an explicit `width: 100%` inside a flex row
     // pushes `plugin-window-right` off-screen.

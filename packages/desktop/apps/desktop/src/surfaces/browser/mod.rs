@@ -6,6 +6,7 @@
 //! On `wasm32`, no CEF sidecar engine exists (`EngineStatus::Unsupported`), so `browser-pane` is
 //! omitted and this module exposes zero-sized no-op stubs.
 
+pub mod host;
 pub mod links;
 pub mod persist;
 #[cfg(not(target_arch = "wasm32"))]
@@ -44,13 +45,18 @@ pub mod residency;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod rpc;
 #[cfg(not(target_arch = "wasm32"))]
+mod rpc_host;
+#[cfg(not(target_arch = "wasm32"))]
 mod scene;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod view;
+mod host_impl;
 #[cfg(not(target_arch = "wasm32"))]
-pub use prompts::BrowserFeature;
+pub(crate) use host_impl::from_session_pane as pane_target;
 #[cfg(not(target_arch = "wasm32"))]
-pub use rpc::BrowserRpcFeature;
+pub use host_impl::{BrowserFeature, claims_app_shortcut_for};
+#[cfg(not(target_arch = "wasm32"))]
+pub use rpc_host::BrowserRpcFeature;
 
 /// The browser plugin's id: its tabs key as `browser:<page id>`.
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
@@ -189,7 +195,7 @@ mod native {
         pub(crate) restored_id_map: HashMap<u64, u64>,
     }
 
-    pub use super::keys::claims_app_shortcut;
+    use super::keys::claims_app_shortcut;
 
     /// `url` when the default browser can open it: a credential-free `http:` or `https:` page,
     /// not `about:blank`, `chrome:`, `data:`, or embedded credentials.
@@ -373,6 +379,8 @@ mod native {
             self.workspace_panes.browser.overlay.set_waker(waker.clone());
             self.workspace_panes.browser.host.set_waker(waker);
             self.workspace_panes.browser.host.set_shell_shortcut(claims_app_shortcut);
+            browser_pane::set_page_zoom_resolver(super::keys::page_zoom_dir);
+            browser_pane::set_page_reload_resolver(super::keys::page_reload_kind);
             // The last tab's close leaves the engine up for its idle minute, so a page opened again skips its start.
             self.workspace_panes.browser.host.set_keep_engine(true);
             // The levels live in `plugin.browser` (Desktop's browser plugin namespace); a change goes behind like any other.
@@ -759,6 +767,6 @@ mod native {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub use native::{BrowserPane, PendingDevtools, claims_app_shortcut};
+pub use native::{BrowserPane, PendingDevtools};
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use native::permission_store;
