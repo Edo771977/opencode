@@ -78,13 +78,17 @@ pub(super) fn about_other_contributors(s: &App) -> u32 {
     if !crate::headless() {
         ABOUT_ASKED.call_once(|| {
             let waker = (*s.waker).clone();
-            rune::task::spawn("about-contributors", move || {
+            opencode_kit::async_task::spawn_async("about-contributors", async move {
                 let agent = net_trust::build_agent(net_trust::agent_config().build());
-                let link = agent
+                let req = agent
                     .get("https://api.github.com/repos/anomalyco/opencode/contributors?anon=1&per_page=1")
                     .header("Accept", "application/vnd.github+json")
-                    .header("X-GitHub-Api-Version", "2022-11-28")
-                    .call()
+                    .header("X-GitHub-Api-Version", "2022-11-28");
+                #[cfg(target_arch = "wasm32")]
+                let resp = req.call_async().await;
+                #[cfg(not(target_arch = "wasm32"))]
+                let resp = req.call();
+                let link = resp
                     .ok()
                     .and_then(|r| r.headers().get("link").and_then(|v| v.to_str().ok()).map(str::to_owned));
                 let writers = pages::about::WRITERS_COUNT;
@@ -191,6 +195,34 @@ impl SettingsHost for App {
         crate::session::meta::flags::server_flag_state(self, server, "env_secrets")
     }
 
+    fn mcp_apps_flag(&self, server: &ServerKey) -> Option<bool> {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            crate::session::meta::flags::server_flag_state(self, server, "mcp_apps")
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = server;
+            None
+        }
+    }
+
+    fn on_mcp_apps_changed(&mut self, server: &ServerKey, enabled: Option<bool>, tx: &mut Tx) {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            if let Some(on) = enabled {
+                crate::session::meta::flags::set_cached_server_flag(self, server, "mcp_apps", on);
+                if !on {
+                    crate::surfaces::mcp_apps::on_flag_disabled(self, server, tx);
+                }
+            }
+            crate::session::meta::flags::connection_replaced(self, server);
+            tx.instant();
+        }
+        #[cfg(target_arch = "wasm32")]
+        let _ = (server, enabled, tx);
+    }
+
     fn narrow_sm(&self) -> bool {
         self.layout.narrow.sm()
     }
@@ -201,6 +233,10 @@ impl SettingsHost for App {
 
     fn live_server_base(&self) -> Option<String> {
         self.live_server_ref().map(|s| s.base.clone())
+    }
+
+    fn refresh_custom_themes(&mut self) {
+        crate::appearance::custom_themes::request_rescan(self);
     }
 
     fn set_language(&mut self, id: &str) {
@@ -394,10 +430,6 @@ impl SettingsHost for App {
         self.active_session_id().and_then(|id| self.session(id).map(|i| i.directory.clone()))
     }
 
-    fn eligible_server_count(&self) -> usize {
-        crate::shell::navigation::source::eligible_server_count(self)
-    }
-
     fn servers_inventory(&self) -> Vec<ServerEntry> {
         let contributed = crate::plugin_host::contributed_servers(self);
         let saved = crate::servers::list();
@@ -558,8 +590,8 @@ impl SettingsHost for App {
         on_toggle_settings_opened_app(self, tx);
     }
 
-    fn open_navigation_layout_editor(&mut self, trigger: &'static str, tx: &mut Tx) {
-        crate::shell::navigation::layout_editor::open(self, trigger, tx);
+    fn open_navigation_layout_editor(&mut self, tx: &mut Tx) {
+        crate::shell::navigation::layout_editor::open(self, tx);
     }
 
     fn on_settings_changed(&mut self) {

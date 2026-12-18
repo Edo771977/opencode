@@ -501,7 +501,7 @@
   "rune.video.playInline": "播放视频",
   "rune.video.seek": "跳转进度",
   "rune.web.loading": "加载中…",
-  "rune.web.needsJspi": "请更新浏览器以使用 OpenCode：Chrome 或 Edge 137、Firefox 153、Safari 27 或更高版本。在 iPhone 和 iPad 上，所有浏览器均需 iOS 27。",
+  "rune.web.needsWasm": "请更新浏览器以使用 OpenCode：Chrome 或 Edge 114、Firefox 112、Safari 17.4 或更高版本。在 iPhone 和 iPad 上，所有浏览器均需 iOS 17.4。",
   "rune.web.signOut": "退出登录",
   "session.markRead": "标记为已读",
   "session.markUnread": "标记为未读",
@@ -526,5 +526,7 @@
   "rune.sidecar.terminatedUnexpectedly": "服务器进程意外终止",
   "rune.sidecar.startTimedOut": "等待后台服务启动超时",
   "rune.sidecar.competing": "另一个 OpenCode 实例可能正在争用本地后台服务。",
-  "rune.sidecar.retrying": "正在重试启动本地后台服务（第 {{attempt}} 次尝试）。另一个 OpenCode 实例可能正在替换该服务。"
+  "rune.sidecar.retrying": "正在重试启动本地后台服务（第 {{attempt}} 次尝试）。另一个 OpenCode 实例可能正在替换该服务。",
+  "rune.settings.shortcuts.recordKeys": "录制按键",
+  "rune.settings.shortcuts.stopRecording": "停止录制"
 }

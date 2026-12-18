@@ -424,7 +424,7 @@
   "rune.video.playInline": "Reproducir vídeo",
   "rune.video.seek": "Desplazarse",
   "rune.web.loading": "Cargando…",
-  "rune.web.needsJspi": "Actualiza tu navegador para usar OpenCode: Chrome o Edge 137, Firefox 153, Safari 27 o posterior. En iPhone y iPad, todos los navegadores necesitan iOS 27.",
+  "rune.web.needsWasm": "Actualiza tu navegador para usar OpenCode: Chrome o Edge 114, Firefox 112, Safari 17.4 o posterior. En iPhone y iPad, todos los navegadores necesitan iOS 17.4.",
   "rune.web.signOut": "Cerrar sesión",
   "session.markRead": "Marcar como leído",
   "session.markUnread": "Marcar como no leído",
@@ -476,5 +476,7 @@
   "rune.sidecar.terminatedUnexpectedly": "El proceso del servidor terminó de forma inesperada",
   "rune.sidecar.startTimedOut": "Se agotó el tiempo de espera al iniciar el servicio en segundo plano",
   "rune.sidecar.competing": "Es posible que otra instancia de OpenCode esté compitiendo por el servicio local en segundo plano.",
-  "rune.sidecar.retrying": "Reintentando iniciar el servicio local en segundo plano (intento n.º {{attempt}}). Es posible que otra instancia de OpenCode lo esté reemplazando."
+  "rune.sidecar.retrying": "Reintentando iniciar el servicio local en segundo plano (intento n.º {{attempt}}). Es posible que otra instancia de OpenCode lo esté reemplazando.",
+  "rune.settings.shortcuts.recordKeys": "Grabar teclas",
+  "rune.settings.shortcuts.stopRecording": "Detener grabación"
 }
