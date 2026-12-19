@@ -5,7 +5,8 @@ use opencode_ui::focus::FocusExt;
 use opencode_ui::keycap::{self, Size as KeycapSize, Tone as KeycapTone};
 use opencode_ui::keymap::sequence;
 use opencode_ui::palette::Pal;
-use rune::{Chord, El, Tx, col, el, icon, row, text};
+use opencode_ui::virtual_key::with_prefixed_key;
+use rune::{Chord, El, LiveRegion, Tx, col, el, icon, row, text};
 use rune_theme_opencode::icons as ic;
 
 use super::cache::Entry;
@@ -24,8 +25,12 @@ pub(super) fn modified_dot(p: &Pal) -> El {
 }
 
 /// 24×24 icon button that resets a single shortcut back to its default.
-#[inline(never)]
 pub(super) fn reset_button_face(p: &Pal, key: String, title: &str) -> El {
+    reset_button_face_inner(p, &key, title)
+}
+
+#[inline(never)]
+fn reset_button_face_inner(p: &Pal, key: &str, title: &str) -> El {
     row()
         .key(key)
         .role("button")
@@ -71,8 +76,7 @@ fn shortcut_row_frame(
         .child(title_el)
         .children(show_dot.then(|| modified_dot(p)));
     let main = row().w_full().gap(16.0).center_y().child(heading).child(ctrls);
-    let container = col()
-        .key(format!("setting-shortcut-{id}"))
+    let container = with_prefixed_key("setting-shortcut-", id, |k| col().key(k))
         .w_full()
         .gap(if conflict.is_some() { 10.0 } else { 0.0 })
         .pb(if ruled { 16.0 } else { 0.0 })
@@ -89,21 +93,21 @@ fn shortcut_button_face(p: &Pal, capture: &Capture, e: &Entry) -> (El, bool, boo
     let recording = capture.recording() == Some(e.id.as_str());
     let conflict_strokes = capture.conflict().filter(|(id, _, _)| *id == e.id).map(|(_, s, _)| s);
     let conflicting = conflict_strokes.is_some();
-    let prefix = if recording { label(capture.prefix()) } else { String::new() };
+    let prefix = if recording { capture.prefix() } else { &[] };
     let first = e.first();
     let keys = e.first_label();
     let active = recording || conflicting;
     let (a11y_words, content, compact_pad) = if let Some(strokes) = conflict_strokes {
         let caps = sequence::caps(strokes);
-        (label(strokes), keycap::chord(p, &caps, KeycapSize::Md, KeycapTone::Selected), true)
+        (sequence::sentence(strokes), keycap::chord(p, &caps, KeycapSize::Md, KeycapTone::Selected), true)
     } else if recording && !prefix.is_empty() {
-        let caps = sequence::caps(capture.prefix());
+        let caps = sequence::caps(prefix);
         let el = row()
             .gap(5.0)
             .center_y()
             .child(keycap::chord(p, &caps, KeycapSize::Md, KeycapTone::Selected))
             .child(text("…").font(KEYS_BUTTON).color(p.muted));
-        (format!("{prefix} …"), el, true)
+        (format!("{} …", sequence::sentence(prefix)), el, true)
     } else if recording {
         let w = t!("settings.shortcuts.pressKeys").to_owned();
         (w.clone(), text(w).font(KEYS_BUTTON).color(p.text), false)
@@ -112,10 +116,10 @@ fn shortcut_button_face(p: &Pal, capture: &Capture, e: &Entry) -> (El, bool, boo
         (w.clone(), text(w).font(UNASSIGNED).color(p.muted), false)
     } else {
         let caps = sequence::caps(first);
-        (keys.to_owned(), keycap::chord(p, &caps, KeycapSize::Md, KeycapTone::Row), true)
+        let spoken = if first.is_empty() { keys.to_owned() } else { sequence::sentence(first) };
+        (spoken, keycap::chord(p, &caps, KeycapSize::Md, KeycapTone::Row), true)
     };
-    let mut button = row()
-        .key(format!("shortcut-button-{}", e.id))
+    let mut button = with_prefixed_key("shortcut-button-", &e.id, |k| row().key(k))
         .role("button")
         .label(format!("{}: {a11y_words}", e.title))
         .h(26.0)
@@ -142,8 +146,7 @@ fn shortcut_button_face(p: &Pal, capture: &Capture, e: &Entry) -> (El, bool, boo
 
 #[inline(never)]
 fn unbind_button_face(p: &Pal, id: &str, title: &str) -> El {
-    row()
-        .key(format!("shortcut-unbind-{id}"))
+    with_prefixed_key("shortcut-unbind-", id, |k| row().key(k))
         .role("button")
         .label(t!("rune.settings.shortcuts.unbindFor", title = title))
         .h(24.0)
@@ -158,8 +161,7 @@ fn unbind_button_face(p: &Pal, id: &str, title: &str) -> El {
 
 #[inline(never)]
 fn add_key_button_face(p: &Pal, id: &str, title: &str) -> El {
-    row()
-        .key(format!("shortcut-add-key-{id}"))
+    with_prefixed_key("shortcut-add-key-", id, |k| row().key(k))
         .role("button")
         .label(t!("rune.settings.shortcuts.addKeyFor", title = title))
         .w(24.0)
@@ -197,8 +199,10 @@ fn controls<H: SettingsHost + 'static>(p: &Pal, capture: &Capture, e: &Entry) ->
     });
     let reset = show_reset.then(|| {
         let id = e.id.clone();
-        reset_button_face(p, format!("shortcut-reset-{}", e.id), &e.title)
-            .on_press(move |s: &mut H, tx: &mut Tx| reset_one_shortcut(s, &id, tx))
+        with_prefixed_key("shortcut-reset-", &e.id, |k| {
+            reset_button_face_inner(p, k, &e.title)
+        })
+        .on_press(move |s: &mut H, tx: &mut Tx| reset_one_shortcut(s, &id, tx))
     });
     let add = extendable.then(|| {
         let (id, chord) = (e.id.clone(), e.first().to_vec());
@@ -211,8 +215,7 @@ fn controls<H: SettingsHost + 'static>(p: &Pal, capture: &Capture, e: &Entry) ->
 
 #[inline(never)]
 fn conflict_cancel_face(p: &Pal, id: &str) -> El {
-    row()
-        .key(format!("shortcut-cancel-{id}"))
+    with_prefixed_key("shortcut-cancel-", id, |k| row().key(k))
         .role("button")
         .label_static(t!("common.cancel"))
         .h(24.0)
@@ -227,8 +230,7 @@ fn conflict_cancel_face(p: &Pal, id: &str) -> El {
 
 #[inline(never)]
 fn conflict_replace_face(p: &Pal, id: &str, title: &str) -> El {
-    row()
-        .key(format!("shortcut-replace-{id}"))
+    with_prefixed_key("shortcut-replace-", id, |k| row().key(k))
         .role("button")
         .label(t!("rune.settings.shortcuts.replaceFor", title = title))
         .h(24.0)
@@ -247,23 +249,38 @@ fn conflict_bar_frame(
     p: &Pal,
     id: &str,
     message: String,
+    spoken_message: String,
     cancel: El,
     replace: El,
 ) -> El {
     let compact = crate::compact();
+    // Keep `role("alert")` on the text-only node so assistive technology does not inherit
+    // `LiveRegion::Assertive` onto the Cancel/Replace buttons and emit duplicate alerts on mount.
     let lead = row()
         .gap(8.0)
         .center_y()
         .child(icon(&ic::WARNING, 14.0).color(p.warning).shrink_by(0.0).a11y_hidden())
-        .child(text(message).font(DESC).color(p.text).grow(1.0).shrink().min_w(0.0).wrap());
+        .child(
+            text(message)
+                .role("alert")
+                .live_region(LiveRegion::Assertive)
+                .label(spoken_message)
+                .font(DESC)
+                .color(p.text)
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0)
+                .wrap(),
+        );
     let actions = row().gap(4.0).center_y().shrink_by(0.0).child(cancel).child(replace);
     let bar = if compact {
         col().gap(8.0).child(lead.w_full()).child(row().w_full().justify_end().child(actions))
     } else {
         row().gap(10.0).center_y().child(lead.grow(1.0).shrink().min_w(0.0)).child(actions)
     };
-    bar.key(format!("shortcut-conflict-{id}"))
-        .role("alert")
+    with_prefixed_key("shortcut-conflict-", id, |k| bar.key(k))
+        .role("group")
+        .live_region(LiveRegion::Off)
         .w_full()
         .px(10.0)
         .py(8.0)
@@ -280,13 +297,21 @@ fn conflict_bar<H: SettingsHost + 'static>(
     conflicts: &[ConflictTarget],
 ) -> El {
     let titles = conflicts.iter().map(|c| c.title.as_str()).collect::<Vec<_>>().join(", ");
-    let message =
-        t!("settings.shortcuts.conflict.description", keybind = label(strokes), titles = titles);
+    let message = t!(
+        "settings.shortcuts.conflict.description",
+        keybind = label(strokes),
+        titles = titles.as_str()
+    );
+    let spoken_message = t!(
+        "settings.shortcuts.conflict.description",
+        keybind = sequence::sentence(strokes),
+        titles = titles.as_str()
+    );
     let cancel = conflict_cancel_face(p, id)
         .on_press(|s: &mut H, tx: &mut Tx| cancel_conflict(s, tx));
     let replace = conflict_replace_face(p, id, title)
         .on_press(|s: &mut H, tx: &mut Tx| confirm_replace(s, tx));
-    conflict_bar_frame(p, id, message, cancel, replace)
+    conflict_bar_frame(p, id, message, spoken_message, cancel, replace)
 }
 
 pub(super) fn build_shortcut_row<H: SettingsHost + 'static>(

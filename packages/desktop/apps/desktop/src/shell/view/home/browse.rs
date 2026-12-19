@@ -1,10 +1,10 @@
 //! The project and session-history browser on desktop (`home/projects/browse-view.tsx`, e85035a36c).
-use std::borrow::Cow;
-
 use super::*;
 use crate::{servers::runtime, widgets};
 use opencode_kit::servers::ServerKey;
+use opencode_search::case_fold::LowerQuery;
 use opencode_ui::popover::ViewportWindow;
+use opencode_ui::virtual_key::{format_index_key, with_prefixed_key, with_stack_key_parts};
 use rune::{Key, KeyEvent, TextEdit};
 use rune_kit::TextInput;
 use rustc_hash::FxHashSet;
@@ -121,58 +121,6 @@ pub(crate) fn history(s: &mut App, key: &ServerKey, project: &model::Project, tx
     tx.focus("browse-query", false);
 }
 
-/// Pre-folded query matching `hay.to_lowercase().contains(&raw.to_lowercase())` without per-row allocations.
-struct Query<'a> {
-    lower: Cow<'a, str>,
-    ascii: bool,
-    /// True when `lower` is ASCII without `'i'` or `'k'`: only `'İ'` (`"i\u{307}"`) and `'K'` (`"k"`)
-    /// lowercase from non-ASCII into ASCII, so UTF-8 byte scans match non-ASCII haystacks too.
-    ascii_safe: bool,
-}
-
-impl<'a> Query<'a> {
-    fn new(raw: &'a str) -> Self {
-        let lower = if raw.is_ascii() && !raw.as_bytes().iter().any(u8::is_ascii_uppercase) {
-            Cow::Borrowed(raw)
-        } else {
-            Cow::Owned(raw.to_lowercase())
-        };
-        let ascii = lower.is_ascii();
-        let ascii_safe = ascii && !lower.bytes().any(|b| matches!(b, b'i' | b'k'));
-        Self { lower, ascii, ascii_safe }
-    }
-
-    fn matches(&self, hay: &str) -> bool {
-        let needle: &str = &self.lower;
-        if needle.is_empty() {
-            return true;
-        }
-        // Delegate long queries on long text to `str::contains` (Two-Way) to avoid quadratic scans.
-        if needle.len() > 32 && hay.len() > 128 {
-            return hay.to_lowercase().contains(needle);
-        }
-        if self.ascii && (self.ascii_safe || hay.is_ascii()) {
-            let nb = needle.as_bytes();
-            return hay.as_bytes().windows(nb.len()).any(|w| w.eq_ignore_ascii_case(nb));
-        }
-        // Contextual final sigma (`'Σ'` -> `'ς'` vs `'σ'`) is the only case where
-        // `str::to_lowercase` differs from streaming `char::to_lowercase`.
-        if !self.ascii && hay.contains('Σ') {
-            return hay.to_lowercase().contains(needle);
-        }
-        let mut chars = hay.chars().flat_map(char::to_lowercase);
-        loop {
-            let mut probe = chars.clone();
-            if needle.chars().all(|nc| probe.next() == Some(nc)) {
-                return true;
-            }
-            if chars.next().is_none() {
-                return false;
-            }
-        }
-    }
-}
-
 #[derive(Clone, Copy)]
 enum BrowseRow<'a> {
     Project { server: &'a ServerKey, project: &'a model::Project },
@@ -189,12 +137,14 @@ enum ActivatedRow {
 }
 
 impl BrowseRow<'_> {
-    fn key(self) -> String {
+    fn with_key<R>(self, f: impl FnOnce(&str) -> R) -> R {
         match self {
-            Self::Project { server, project } => format!("browse-{server}-{}", project.id),
-            Self::Back => "browse-back".into(),
-            Self::NewSession { .. } => "browse-new".into(),
-            Self::Session { id, .. } => format!("browse-{id}"),
+            Self::Project { server, project } => {
+                with_stack_key_parts(&["browse-", server.as_str(), "-", project.id.as_str()], f)
+            }
+            Self::Back => f("browse-back"),
+            Self::NewSession { .. } => f("browse-new"),
+            Self::Session { id, .. } => with_prefixed_key("browse-", id, f),
         }
     }
 
@@ -230,7 +180,7 @@ fn selected_index(s: &App) -> Option<usize> {
 fn visit_projects<'a>(
     server: &'a ServerKey,
     projects: impl IntoIterator<Item = &'a model::Project>,
-    query: &Query<'_>,
+    query: &LowerQuery<'_>,
     visit: &mut impl FnMut(BrowseItem<'a>) -> bool,
 ) -> bool {
     for project in projects {
@@ -249,7 +199,7 @@ fn for_each_item<'a>(s: &'a App, mut visit: impl FnMut(BrowseItem<'a>) -> bool) 
     match &home.browser {
         Browser::Closed => {}
         Browser::Projects { search, .. } => {
-            let query = Query::new(&search.text);
+            let query = LowerQuery::new(&search.text);
             if home.servers.is_empty() {
                 visit_projects(runtime::active(s), s.used_projects(), &query, &mut visit);
             } else {
@@ -271,7 +221,7 @@ fn for_each_item<'a>(s: &'a App, mut visit: impl FnMut(BrowseItem<'a>) -> bool) 
             {
                 return;
             }
-            let query = Query::new(&search.text);
+            let query = LowerQuery::new(&search.text);
             let on_active = server == runtime::active(s);
             let archived_ids: Option<FxHashSet<&'a str>> = if on_active {
                 let archived = s.inbox_archived();
@@ -422,14 +372,16 @@ pub(crate) fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         _ => None,
     };
     if let Some(forward) = step_dir {
-        let target = step_row(s, selected, forward).map(|(next, row)| (next, row.key()));
-        if let Some((next, row_key)) = target {
+        let next = step_row(s, selected, forward).map(|(next, row)| {
+            tx.instant();
+            row.with_key(|k| tx.scroll_into_view_in(SCROLL_KEY, k));
+            next
+        });
+        if let Some(next) = next {
             match &mut s.kernel.slots.get_mut(&crate::projects::HOME_STATE).browser {
                 Browser::Projects { selected, .. } | Browser::History { selected, .. } => *selected = next,
                 Browser::Closed => {}
             }
-            tx.instant();
-            tx.scroll_into_view_in(SCROLL_KEY, row_key);
         }
         return true;
     }
@@ -443,7 +395,7 @@ pub(crate) fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     false
 }
 
-fn option(p: &Pal, key: String, label: &str, active: bool) -> El {
+fn option(p: &Pal, key: &str, label: &str, active: bool) -> El {
     let mut r = row()
         .key(key)
         .role("option")
@@ -462,7 +414,7 @@ fn option(p: &Pal, key: String, label: &str, active: bool) -> El {
     r
 }
 
-fn row_el(p: &Pal, item: BrowseRow<'_>, key: String, active: bool) -> El {
+fn row_el(p: &Pal, item: BrowseRow<'_>, key: &str, active: bool) -> El {
     match item {
         BrowseRow::Project { server, project } => {
             let (server, owned_project) = (server.clone(), project.clone());
@@ -514,8 +466,9 @@ pub(crate) fn view(s: &App, p: &Pal, cx: &rune::Cx<App>) -> Vec<El> {
     let flush_skipped = |list: El, skipped: &mut Option<(usize, usize)>| -> El {
         let Some((first, count)) = skipped.take() else { return list };
         let spacer_h = count as f32 * ROW_H + count.saturating_sub(1) as f32 * ROW_GAP;
+        let mut key_buf = [0u8; 32];
         list.child(
-            el().key(format!("browse-gap-{first}"))
+            el().key(format_index_key(b"browse-gap-", first, &mut key_buf))
                 .w_full()
                 .h(spacer_h)
                 .transition(rune::Transition::none()),
@@ -528,18 +481,21 @@ pub(crate) fn view(s: &App, p: &Pal, cx: &rune::Cx<App>) -> Vec<El> {
         match item {
             BrowseItem::Header(label) => {
                 list = flush_skipped(list, &mut skipped);
-                list = list.child(text(label).key(format!("browse-header-{item_idx}")).font(UI_SMALL).color(p.muted));
+                let mut key_buf = [0u8; 32];
+                list = list.child(text(label).key(format_index_key(b"browse-header-", item_idx, &mut key_buf)).font(UI_SMALL).color(p.muted));
                 y += HEADER_H;
             }
             BrowseItem::Row(row_item) => {
                 let is_active = active_index == Some(row_idx);
                 if is_active || window.is_none_or(|w| w.contains(y, ROW_H)) {
                     list = flush_skipped(list, &mut skipped);
-                    let row_key = row_item.key();
-                    if is_active {
-                        active_key = Some(row_key.clone());
-                    }
-                    list = list.child(row_el(p, row_item, row_key, is_active));
+                    let row_node = row_item.with_key(|row_key| {
+                        if is_active {
+                            active_key = Some(row_key.to_owned());
+                        }
+                        row_el(p, row_item, row_key, is_active)
+                    });
+                    list = list.child(row_node);
                 } else if let Some((_, count)) = &mut skipped {
                     *count += 1;
                 } else {
