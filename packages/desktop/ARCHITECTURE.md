@@ -19,6 +19,7 @@ Decoupled Rust feature crates in a flat, parallel layer with zero cross-feature 
 | Path | Crate | Scope |
 | --- | --- | --- |
 | `features/annotations` | `opencode-feature-annotations` | Timeline/terminal quote toolbar, composer comment cards, floating quote-comment editor, and code/diff line comments |
+| `features/automations` | `opencode-feature-automations` | Automations screen, multi-server polling and mutation source, edit/delete dialogs, and schedule formatting |
 | `features/composer-input` | `opencode-feature-composer-input` | Composer attachments, remote upload runner/toast, file dropzone overlay, suggestions state machine, history popover, slash commands, and prompt history |
 | `features/connect` | `opencode-feature-connect` | Provider and integration connect dialog, catalog sync, picker catalog reads, and ChatGPT plan welcome |
 | `features/dictation` | `opencode-feature-dictation` | Hex voice dictation state machine, presence watcher, and composer toolbar controls |
@@ -58,6 +59,7 @@ Shell kernel, UI foundation, headless runtime, platform utilities, and embeddabl
 | `crates/browser-pane` | `browser-pane` | Pure-Rust Rune client for the on-demand `OpenCode Browser Engine` CEF sidecar (behind the `engine` feature) |
 | `crates/browser-policy` | `browser-policy` | Shared browser URL policy, workspace `file://` confinement, address resolution, and CDP allow-list used by both `browser-pane` and `opencode-browser-engine` (`#![forbid(unsafe_code)]`) |
 | `crates/hex-client` | `hex-client` | Local HTTP/capture client for driving Hex voice dictation |
+| `crates/leveldb-ro` | `leveldb-ro` | Pure-Rust (`#![forbid(unsafe_code)]`) read-only LevelDB snapshot reader (`CURRENT`, `MANIFEST-*`, `.ldb`/`.sst` with Snappy via `snap`, `.log` WAL replay, prefix filtering, CRC32C) shared by `browser-pane` and `opencode-storage` |
 | `crates/office-protocol` | `office-protocol` | Versioned binary-framed stdio protocol and metadata types shared by `opencode-feature-office` and `opencode-office-engine` |
 | `crates/office-preview` | `office-preview` | Read-only Word, Excel, and PowerPoint layout and Vello display-list engine over BetterOffice (standalone sidecar dependency of `apps/office-engine`, excluded from root workspace) |
 | `crates/opencode-code-view` | `opencode-code-view` | Virtualized syntax-highlighted code and diff viewers plus review, delimited table, and label-find data models (built on `opencode-ui`, zero `session-view` dependency) |
