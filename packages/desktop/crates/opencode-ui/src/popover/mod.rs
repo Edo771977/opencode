@@ -29,6 +29,7 @@ use rune_theme_opencode::icons as ic;
 
 use crate::palette::{Elevate as _, Pal};
 use crate::style::{UI, UI_MED};
+use crate::virtual_key::{format_index_key, with_prefixed_key};
 
 pub use list::ViewportWindow;
 pub use nav::{Highlight, HighlightEvent, Lit, Nav, cycle, nav_step_tx, nav_tx};
@@ -112,6 +113,12 @@ pub struct List(list::List);
 impl List {
     pub fn new(key: &str, look: Look) -> List {
         List(list::List::new(key, look.for_pointer()))
+    }
+    pub fn role(self, role: &'static str) -> Self {
+        Self(self.0.role(role))
+    }
+    pub fn label(self, label: impl Into<String>) -> Self {
+        Self(self.0.label(label))
     }
     pub fn windowed(self, window: ViewportWindow) -> Self {
         Self(self.0.windowed(window))
@@ -283,7 +290,7 @@ pub fn divider(p: &Pal, key: &str) -> El {
 
 /// A small label after a row's name (Desktop's `Badge`: "Free", "Latest").
 pub fn badge(p: &Pal, label: &str) -> El {
-    row().key(format!("badge-{label}")).h(16.0).px(4.0).center().radius(2.0).fill(p.layer2).border(0.5, p.border)
+    with_prefixed_key("badge-", label, |k| row().key(k)).h(16.0).px(4.0).center().radius(2.0).fill(p.layer2).border(0.5, p.border)
         .child(text(label.to_owned()).font(BADGE).color(p.muted))
 }
 
@@ -470,7 +477,7 @@ const COMPOSER_RESERVE: f32 = 80.0;
 const COMPOSER_EMPTY_H: f32 = 32.0;
 const COMPOSER_SECTION_HEADER_H: f32 = 22.0;
 const COMPOSER_SECTION_SEP_H: f32 = 9.0;
-/// Row-count threshold above which [`composer_popup`] windows offscreen rows behind spacers.
+/// Row-count threshold above which [`composer_popup_with`] windows offscreen rows behind spacers.
 const COMPOSER_WINDOW_THRESHOLD: usize = 24;
 
 /// The timeline's height over the composer, which the popover keeps some of in view
@@ -526,7 +533,7 @@ pub fn composer_search_row(field: El) -> El {
     row().key("suggest-search").h(SEARCH_H).w_full().px(8.0).center_y().child(field)
 }
 
-/// Surface and active-row presentation for [`composer_popup`].
+/// Surface and active-row presentation for [`composer_popup_with`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ComposerPopupStyle {
     /// Standard [`LIST`] popover surface (`layer1`, floating elevation, 12 pt corners, `row_active`).
@@ -549,23 +556,6 @@ pub struct ComposerPopupSpec {
     /// `Attached` section in the `@` mentions popover, `opencode#68157`).
     pub section: Option<(String, usize)>,
     pub style: ComposerPopupStyle,
-}
-
-/// Trailing content drawn at the end of a [`ComposerPopupRow`].
-pub enum ComposerRowTrail {
-    None,
-    MutedText(String),
-    Keycaps(Vec<String>),
-}
-
-/// One option row in [`composer_popup`].
-pub struct ComposerPopupRow {
-    pub id: String,
-    pub key: String,
-    pub label: String,
-    pub lead: Option<El>,
-    pub description: String,
-    pub trail: ComposerRowTrail,
 }
 
 /// Borrowed or owned trailing content drawn at the end of a [`ComposerPopupRowRef`].
@@ -591,37 +581,9 @@ fn collapse_cow(s: Cow<'_, str>) -> String {
 }
 
 /// The popover over the composer, 8 points up and as wide (`editor.tsx:1281-1289`): rows of an
-/// optional lead, a label, a muted description (`:1378-1404`), and an optional trail.
-#[inline]
-pub fn composer_popup<H: 'static>(
-    p: &Pal,
-    spec: ComposerPopupSpec,
-    rows: Vec<ComposerPopupRow>,
-    active: Option<&str>,
-    hover: impl Fn(&mut H, &str, &mut Tx) + 'static,
-    pick: impl Fn(&mut H, &str, &mut Tx) + 'static,
-) -> El {
-    let (count, style, mut iter) = (rows.len(), spec.style, rows.into_iter());
-    let (hover, pick): (ComposerPopupCb<H>, ComposerPopupCb<H>) = (Rc::new(hover), Rc::new(pick));
-    composer_popup_inner::<H>(p, spec, count, &mut |_, in_window, row_h| {
-        let r = iter.next()?;
-        let is_active = active == Some(r.id.as_str());
-        if !is_active && !in_window { return None; }
-        let trail = match r.trail {
-            ComposerRowTrail::None => ComposerRowTrailRef::None,
-            ComposerRowTrail::MutedText(keys) => ComposerRowTrailRef::MutedText(Cow::Owned(keys)),
-            ComposerRowTrail::Keycaps(ref caps) => ComposerRowTrailRef::Keycaps(caps.as_slice()),
-        };
-        let row_ref = ComposerPopupRowRef {
-            id: r.id.as_str(), key: Cow::Owned(r.key), label: Cow::Owned(r.label),
-            lead: r.lead, description: Cow::Owned(r.description), trail,
-        };
-        Some(composer_popup_row(p, style, row_h, row_ref, is_active, &hover, &pick))
-    })
-}
-
-/// Lazy counterpart to [`composer_popup`]: evaluates `row` only for active rows and rows inside
-/// the active [`ViewportWindow`], so offscreen indices build no row payloads or cloned strings.
+/// optional lead, a label, a muted description (`:1378-1404`), and an optional trail. Evaluates
+/// `row` only for active rows and rows inside the active [`ViewportWindow`], so offscreen indices
+/// build no row payloads or cloned strings.
 #[inline]
 pub fn composer_popup_with<'a, H: 'static>(
     p: &Pal,
@@ -698,8 +660,6 @@ fn composer_popup_inner<H: 'static>(
     let search_h = if searching { SEARCH_H } else { 0.0 };
     let section = spec.section.filter(|(_, split)| *split > 0 && *split < count);
     let section_h = if section.is_some() { COMPOSER_SECTION_HEADER_H + COMPOSER_SECTION_SEP_H } else { 0.0 };
-    let list_key = format!("{}-list", spec.key);
-    let scroll = format!("{}-scroll", spec.key);
     let total_h = search_h + section_h + count as f32 * row_h + 2.0 * COMPOSER_PAD;
     let mut h = total_h.min(composer_max_height(spec.boundary.unwrap_or(2.0 * COMPOSER_MAX_H), searching, false));
     if count > 0 {
@@ -711,8 +671,12 @@ fn composer_popup_inner<H: 'static>(
             h = h.min(room);
         }
     }
-    let window = (count > COMPOSER_WINDOW_THRESHOLD)
-        .then(|| ViewportWindow::read(&scroll, &list_key, h).clamped(total_h, h));
+    let window = (count > COMPOSER_WINDOW_THRESHOLD).then(|| {
+        with_prefixed_key(spec.key, "-scroll", |scroll| {
+            with_prefixed_key(spec.key, "-list", |list| ViewportWindow::read(scroll, list, h))
+        })
+        .clamped(total_h, h)
+    });
     let mut items = Vec::with_capacity(if window.is_some() { 32 } else { count + usize::from(section.is_some()) * 2 });
     let mut y = COMPOSER_PAD + search_h;
     let split = section.map(|(title, split)| {
@@ -727,7 +691,9 @@ fn composer_popup_inner<H: 'static>(
     let mut skipped: Option<(usize, usize)> = None;
     let flush_gap = |out: &mut Vec<El>, skipped: &mut Option<(usize, usize)>| {
         if let Some((first, n)) = skipped.take() {
-            out.push(el().key(format!("popup-gap-{first}")).w_full().h(n as f32 * row_h).transition(Transition::none()));
+            let mut key_buf = [0u8; 32];
+            let key = format_index_key(b"popup-gap-", first, &mut key_buf);
+            out.push(el().key(key).w_full().h(n as f32 * row_h).transition(Transition::none()));
         }
     };
     for idx in 0..count {
@@ -748,9 +714,9 @@ fn composer_popup_inner<H: 'static>(
         y += row_h;
     }
     flush_gap(&mut items, &mut skipped);
-    let list = col().key(list_key).w_full().padding(COMPOSER_PAD).children(spec.search).children(items);
+    let list = with_prefixed_key(spec.key, "-list", |k| col().key(k)).w_full().padding(COMPOSER_PAD).children(spec.search).children(items);
     let body = if count == 0 {
-        list.child(
+        let empty = list.child(
             row()
                 .key("empty")
                 .role("status")
@@ -758,8 +724,8 @@ fn composer_popup_inner<H: 'static>(
                 .px(8.0)
                 .center_y()
                 .child(text(spec.empty).font(UI).color(p.muted)),
-        )
-        .key(scroll)
+        );
+        with_prefixed_key(spec.key, "-scroll", |k| empty.key(k))
     } else {
         // Rows scroll under the padding with no fade and no bar (`no-scrollbar`), cut where the height ends.
         let mut viewport = col().w_full().h(h).scroll_margin(COMPOSER_PAD);
@@ -767,7 +733,7 @@ fn composer_popup_inner<H: 'static>(
             // Opt out of GPU pose-only scroll so `window_layout_with` wakes on band crossings.
             viewport = viewport.on_scroll_offset(|_| {});
         }
-        crate::scroller::scroller(scroll).hidden(viewport, list)
+        with_prefixed_key(spec.key, "-scroll", |k| crate::scroller::scroller(k).hidden(viewport, list))
     };
     let frame = match style {
         ComposerPopupStyle::ListSurface => surface::<H>(p, LIST, spec.key, spec.label),
