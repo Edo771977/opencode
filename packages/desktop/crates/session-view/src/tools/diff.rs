@@ -26,7 +26,7 @@ use super::diff_cache::{DiffLineHighlights, GapSpan, Item, PlanKey, PlanWeights,
 use crate::TimelineHost;
 use crate::focus::FocusExt;
 use crate::palette::Pal;
-use crate::style::{CODE, INSTANT, UI, readable};
+use crate::style::{CODE, UI, readable};
 
 static EXPAND_GAP: Icon = Icon {
     name: "timeline-diff-expand-gap",
@@ -82,7 +82,7 @@ pub(super) fn parse_patch(path: &str, added: bool, deleted: bool, patch: &str) -
 }
 
 /// Pierre's row height (`--diffs-line-height`).
-const ROW: f32 = 24.0;
+pub(super) const ROW: f32 = 24.0;
 /// Pierre's tab size (`--diffs-tab-size`).
 const TAB: &str = "  ";
 
@@ -232,7 +232,7 @@ impl Look {
         // changed one it mixes toward its own fill, which leaves it as it is.
         line = match fill {
             Some(f) => line.fill(f),
-            None => line.hover(p.diff.hover).hover_motion(INSTANT, INSTANT),
+            None => line.hover(p.diff.hover),
         };
         if let Some(b) = bar {
             let bar_el = if bottom_r > 0.0 {
@@ -271,8 +271,7 @@ impl Look {
             .items_start()
             .child(gutter)
             .child(readable(p, code_txt).grow(1.0).min_w(0.0).pl(2.0 * ch).pr(ch))
-            .hover(p.diff.hover)
-            .hover_motion(INSTANT, INSTANT);
+            .hover(p.diff.hover);
         if self.assistive {
             line.role("listitem").label(line_a11y_label(LineKind::Context, false, number, line_text))
         } else { line }
@@ -294,7 +293,6 @@ impl Look {
             .center_y()
             .fill(p.diff.separator)
             .hover(p.diff.hover)
-            .hover_motion(INSTANT, INSTANT)
             .role("button")
             .label(a11y)
             .expanded(expanded)
@@ -330,6 +328,15 @@ pub(super) fn matches_card_gap(key: &str, card_prefix: &str) -> bool {
     let Some(slot) = parts.next() else { return false };
     let valid = slot == "fb" || slot.strip_prefix('d').is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
     valid && parts.next().is_some() && parts.next().is_some() && parts.next().is_some() && parts.next().is_none()
+}
+
+/// Total expanded unchanged-line count currently open under `card_prefix` (for `sweeps_end`).
+pub(super) fn open_gap_lines(expanded: &crate::disclosure::Disclosures, card_prefix: &str) -> usize {
+    if expanded.none_touched() { return 0; }
+    expanded.iter().filter(|k| matches_card_gap(k, card_prefix)).filter_map(|k| {
+        let (a, b) = k.strip_prefix(card_prefix)?.split(':').nth(1)?.split_once('-')?;
+        Some(b.parse::<usize>().ok()?.saturating_sub(a.parse::<usize>().ok()?))
+    }).sum()
 }
 
 fn gap_key_for(gap_prefix: &str, gap: GapSpan, patch_hash: u64) -> String {

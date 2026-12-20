@@ -75,12 +75,15 @@ mod disk {
                     continue;
                 }
                 let Some(name) = dir.file_name().map(|n| n.to_string_lossy().into_owned()) else { continue };
-                let files = opencode_plugin_runtime::sources::read_files(&dir);
+                let files = opencode_plugin_runtime::sources::read_files_matching(
+                    &dir,
+                    |rel| rel != "locales",
+                    opencode_plugin_runtime::sources::is_script,
+                );
                 // Borrow kinds straight from the sources (no per-match `String` or per-file `Vec`),
                 // then sort + dedup before leaking so only unique names stay resident.
                 let mut kinds: Vec<&str> = files
                     .iter()
-                    .filter(|(rel, _)| opencode_plugin_runtime::sources::is_script(rel))
                     .flat_map(|(_, src)| src.split("ctx.Add").skip(1).filter_map(|rest| rest.split_once('(').map(|(k, _)| k)))
                     .filter(|k| !k.is_empty() && k.chars().all(char::is_alphanumeric))
                     .collect();
@@ -89,7 +92,6 @@ mod disk {
                 let kinds: Vec<&'static str> = kinds.into_iter().map(|k| &*Box::leak(Box::<str>::from(k))).collect();
                 let mut sigs: Vec<String> = files
                     .iter()
-                    .filter(|(rel, _)| opencode_plugin_runtime::sources::is_script(rel))
                     .flat_map(|(_, src)| extract_signals(src))
                     .collect();
                 sigs.sort_unstable();
@@ -142,7 +144,17 @@ mod disk {
         if let Some(cached) = cached {
             return cached;
         }
-        let files = opencode_plugin_runtime::sources::read_files(&root().join(plugin_id));
+        let matches_lang = |code: &str| code == lang || code == "en";
+        let is_locale = |rel: &str| {
+            rel.strip_prefix("locales/")
+                .and_then(|s| s.strip_suffix(".json"))
+                .is_some_and(|s| matches_lang(s) || s.strip_prefix("fill/").is_some_and(matches_lang))
+        };
+        let files = opencode_plugin_runtime::sources::read_files_matching(
+            &root().join(plugin_id),
+            |rel| rel == "locales" || rel == "locales/fill",
+            is_locale,
+        );
         let catalogs = opencode_plugin_runtime::catalogs::Catalogs::folder(&files);
         let text = catalogs.get(lang, key).or_else(|| catalogs.get("en", key)).map(|s| {
             let leaked: &'static str = Box::leak(s.into_owned().into_boxed_str());
@@ -177,26 +189,55 @@ fn read_dir_builtin(root: &Path, id: &str) -> Option<Found> {
     opencode_plugin_runtime::sources::read(Tier::Bundled, &root.join(id)).filter(|f| f.manifest.id == id)
 }
 
+#[cfg(all(not(disk_builtins), bundle_assets))]
+fn mapped_catalog(id: &str, fallback: &'static [u8]) -> &'static [u8] {
+    use std::sync::OnceLock;
+    static SLOTS: OnceLock<Box<[OnceLock<&'static [u8]>]>> = OnceLock::new();
+    let Some(idx) = embedded::CATALOG_SIZES.iter().position(|(name, _)| *name == id) else {
+        return fallback;
+    };
+    let expected_len = embedded::CATALOG_SIZES[idx].1;
+    let slots = SLOTS.get_or_init(|| {
+        (0..embedded::CATALOG_SIZES.len()).map(|_| OnceLock::new()).collect()
+    });
+    slots[idx].get_or_init(|| {
+        crate::bundle::map(&format!("plugin-catalogs/{id}.bin"))
+            .filter(|bytes| bytes.len() == expected_len)
+            .unwrap_or(fallback)
+    })
+}
+
 #[cfg(not(disk_builtins))]
 struct EmbeddedBuiltin {
     manifest: opencode_plugin_spec::Manifest,
     files: &'static [(&'static str, &'static str)],
     psbc: &'static [(&'static str, &'static [u8])],
     catalogs: &'static [u8],
+    #[cfg(bundle_assets)]
+    lazy_catalog: Option<opencode_plugin_runtime::catalogs::LazyCatalog>,
     error: Option<String>,
 }
 
 #[cfg(not(disk_builtins))]
 impl EmbeddedBuiltin {
-    fn to_found(&self) -> Found {
+    fn to_found(&'static self) -> Found {
         Found {
             manifest: self.manifest.clone(),
-            origin: Origin::Embedded { files: self.files, psbc: self.psbc, catalogs: self.catalogs },
+            origin: Origin::Embedded {
+                files: self.files,
+                psbc: self.psbc,
+                catalogs: self.catalogs,
+                #[cfg(bundle_assets)]
+                lazy_catalog: self.lazy_catalog.as_ref(),
+                #[cfg(not(bundle_assets))]
+                lazy_catalog: None,
+            },
             tier: Tier::Bundled,
             error: self.error.clone(),
             hash: None,
             options: None,
             provenance: None,
+            server: None,
         }
     }
 }
@@ -207,9 +248,27 @@ fn embedded_builtins() -> &'static [EmbeddedBuiltin] {
     CACHE.get_or_init(|| {
         embedded::BUILTINS
             .iter()
-            .filter_map(|&(_, files, psbc, catalogs)| {
+            .filter_map(|&(id, files, psbc, catalogs)| {
+                #[cfg(not(bundle_assets))]
+                let _ = id;
                 let found = opencode_plugin_runtime::sources::read_embedded(files, psbc, catalogs)?;
-                Some(EmbeddedBuiltin { manifest: found.manifest, files, psbc, catalogs, error: found.error })
+                #[cfg(bundle_assets)]
+                let lazy_catalog = embedded::CATALOG_SIZES.iter().any(|(name, _)| *name == id).then_some(
+                    opencode_plugin_runtime::catalogs::LazyCatalog {
+                        id,
+                        english: catalogs,
+                        load: mapped_catalog,
+                    },
+                );
+                Some(EmbeddedBuiltin {
+                    manifest: found.manifest,
+                    files,
+                    psbc,
+                    catalogs,
+                    #[cfg(bundle_assets)]
+                    lazy_catalog,
+                    error: found.error,
+                })
             })
             .collect()
     })
@@ -440,8 +499,18 @@ pub(super) fn psbc_pack_hash(id: &str) -> Option<&'static str> {
     }
 }
 
-/// The compiled `HASHES` digest of built-in `id` on `wasm32`, used to verify pre-baked records.
-#[cfg(target_arch = "wasm32")]
+/// Manifest ids of built-ins resolved from `repo_root()` in debug builds with `embed-plugins`,
+/// so `prebaked::seed` skips directory-backed built-ins and preserves their SHA-256 records.
+#[cfg(all(debug_assertions, not(disk_builtins), not(target_arch = "wasm32")))]
+pub(super) fn repo_builtin_ids() -> rustc_hash::FxHashSet<String> {
+    opencode_plugin_runtime::sources::scan(Tier::Bundled, repo_root())
+        .into_iter()
+        .map(|f| f.manifest.id)
+        .collect()
+}
+
+/// The compiled `HASHES` digest of built-in `id`, used to verify pre-baked records.
+#[cfg(any(target_arch = "wasm32", not(disk_builtins)))]
 pub(super) fn embedded_hash(id: &str) -> Option<&'static str> {
     #[cfg(disk_builtins)]
     {
@@ -472,8 +541,20 @@ pub fn builtin_message(plugin_id: &str, lang: &str, key: &str) -> Option<&'stati
     {
         disk::message(plugin_id, lang, key)
     }
-    #[cfg(not(disk_builtins))]
+    #[cfg(all(not(disk_builtins), not(bundle_assets)))]
     {
         opencode_plugin_runtime::sources::builtin_message(embedded::BUILTINS, plugin_id, lang, key)
+    }
+    #[cfg(all(not(disk_builtins), bundle_assets))]
+    {
+        if lang == "en" {
+            return opencode_plugin_runtime::sources::builtin_message(embedded::BUILTINS, plugin_id, lang, key);
+        }
+        let &(_, _, _, fallback) = embedded::BUILTINS.iter().find(|(id, _, _, _)| *id == plugin_id)?;
+        let table = opencode_plugin_runtime::catalogs::Catalogs::Table(mapped_catalog(plugin_id, fallback));
+        match table.get(lang, key).or_else(|| table.get("en", key))? {
+            std::borrow::Cow::Borrowed(s) => Some(s),
+            std::borrow::Cow::Owned(_) => None,
+        }
     }
 }
