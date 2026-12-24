@@ -76,9 +76,10 @@ const buildReport = (
   jobState: Job.SubagentReportState,
   recovery: Extract<Job.Recovery, { kind: "subagent" }>,
   resolved: { readonly status: Exclude<Job.Status, "running">; readonly body: string },
+  outstanding: ReadonlyArray<SessionBackground.OutstandingItem>,
 ): Job.SubagentOutboxReport => ({
   notificationID: jobState.mode === "background" ? jobState.notificationID : SessionMessage.ID.create(),
-  recovery: { ...recovery, outstanding: [] },
+  recovery: { ...recovery, outstanding },
   status: resolved.status,
   ...(resolved.status === "completed" ? { output: resolved.body } : { error: resolved.body }),
   ...(jobState.mode === "background" ? { startedAt: jobState.startedAt } : {}),
@@ -99,6 +100,12 @@ export const make = (deps: Deps) => {
       pending: pendingFor,
       active: deps.active ?? deps.draining,
     })
+
+  // AGENTS.md: a report says what the child left running. Holding waits for everything but persistent
+  // shells, so those are what a report can still leave behind.
+  const leftRunning = Effect.fnUntraced(function* (sessionID: SessionSchema.ID) {
+    return yield* SessionBackground.outstanding(deps.jobs, deps.store, sessionID, yield* deps.draining)
+  })
 
   const started = (sessionID: SessionSchema.ID, period: Period) => {
     periods.set(sessionID, period)
@@ -274,7 +281,7 @@ export const make = (deps: Deps) => {
               agent: child.agent ?? "subagent",
               description: child.title ?? "Subagent",
             }
-      const report = buildReport(jobState, recovery, resolved)
+      const report = buildReport(jobState, recovery, resolved, yield* leftRunning(sessionID))
       yield* deps.jobs.recordSubagentReport(report)
       held.delete(sessionID)
       yield* deliverReport(report, options.poke === undefined ? undefined : { poke: options.poke })
@@ -456,6 +463,8 @@ export const make = (deps: Deps) => {
         deliver: Effect.void,
       }
     }
+    // Read before the commit, which may not touch Job's state.
+    const running = initial?.parentID ? yield* leftRunning(sessionID) : []
     const box: { postCommit: PostCommit } = { postCommit: { type: "none" } }
 
     // Runs inside Bus.publish's BEGIN IMMEDIATE transaction: pure flat db.* + Clock only.
@@ -490,7 +499,7 @@ export const make = (deps: Deps) => {
                 agent: child.agent ?? "subagent",
                 description: child.title ?? "Subagent",
               }
-        const report = buildReport(jobState, recovery, resolved)
+        const report = buildReport(jobState, recovery, resolved, running)
         yield* deps.jobs.recordSubagentReport(report)
         box.postCommit = { type: "deliver", report }
       })

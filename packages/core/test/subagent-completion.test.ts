@@ -41,7 +41,7 @@ describe("SubagentCompletion", () => {
     }),
   )
 
-  it.effect("ignores a recorded outstanding snapshot when delivering a report", () =>
+  it.effect("lists a recorded outstanding snapshot when delivering a report", () =>
     Effect.gen(function* () {
       const notificationID = SessionMessage.ID.create()
       const sent: SyntheticInput[] = []
@@ -67,13 +67,15 @@ describe("SubagentCompletion", () => {
       expect(sent).toHaveLength(1)
       expect(sent[0]?.text).toBe(
         [
-          '<background-result kind="subagent" sessionID="ses_deliver_child" state="completed" description="Deliver report">',
+          '<background-result kind="subagent" sessionID="ses_deliver_child" state="running" description="Deliver report">',
           "Joined result",
+          "",
+          "Background work still running:",
+          "- shell (shell_1): bun test",
           "</background-result>",
         ].join("\n"),
       )
-      expect(sent[0]?.text).not.toContain("Background work still running:")
-      expect(sent[0]?.text).not.toContain('state="running"')
+      expect(sent[0]?.metadata).toMatchObject({ state: "completed" })
     }),
   )
 

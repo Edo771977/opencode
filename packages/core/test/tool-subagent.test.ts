@@ -257,9 +257,9 @@ test("subagent wording describes one report when the child goes idle", () => {
 })
 
 describe("SubagentTool", () => {
-  // AGENTS.md: a subagent reported as idle must say what it left running. The child here answers and
-  // goes idle with a shell and a subagent of its own still running in the background, and one that
-  // already finished, which is not left running and is not mentioned.
+  // AGENTS.md: a subagent reported as idle must say what it left running. The report waits for the
+  // child's background work, except a persistent shell, which outlives it. The child here answers and
+  // goes idle with a persistent dev server still running.
   completionIt.live("says what a completed subagent left running in its own session", () =>
     tmpdirScoped().pipe(
       Effect.flatMap((dir) =>
@@ -278,26 +278,9 @@ describe("SubagentTool", () => {
             })
           yield* detach(
             "shell-dev",
-            { kind: "shell", sessionID: child.id, shellID: "shell-dev", command: "bun run dev" },
+            { kind: "shell", sessionID: child.id, shellID: "shell-dev", command: "bun run dev", persistent: true },
             Effect.never,
           )
-          yield* detach(
-            "grandchild",
-            {
-              kind: "subagent",
-              parentSessionID: child.id,
-              childSessionID: Session.ID.make("ses_grandchild"),
-              agent: "reviewer",
-              description: "audit dependencies",
-            },
-            Effect.never,
-          )
-          yield* detach(
-            "shell-done",
-            { kind: "shell", sessionID: child.id, shellID: "shell-done", command: "bun test" },
-            Effect.succeed("ok"),
-          )
-          yield* jobs.wait({ id: "shell-done" })
           yield* sessions.prompt({ sessionID: child.id, text: "work", resume: false })
 
           yield* subagents.start({
@@ -310,11 +293,10 @@ describe("SubagentTool", () => {
           const output = (yield* deliveredTo(parent.id, 1))[0] ?? ""
 
           expect(output).toContain(childText)
+          expect(output).toContain('state="running"')
           expect(output).toContain("Background work still running:")
           expect(output).toContain("- shell (shell-dev): bun run dev")
-          expect(output).toContain("- subagent (reviewer, sessionID: ses_grandchild): audit dependencies")
-          expect(output).not.toContain("bun test")
-          yield* Effect.all([jobs.cancel("shell-dev"), jobs.cancel("grandchild")], { discard: true })
+          yield* jobs.cancel("shell-dev")
         }),
       ),
     ),

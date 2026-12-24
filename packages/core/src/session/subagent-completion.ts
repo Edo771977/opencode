@@ -48,6 +48,18 @@ export const truncate = (value: string, max: number) => {
   return chars.length <= max ? value : `${chars.slice(0, max - 1).join("")}…`
 }
 
+const STILL_RUNNING = "\n\nBackground work still running:\n"
+
+/** Appends the background work a child left running to its report body. */
+export function formatBody(
+  body: string,
+  childSessionID: SessionSchema.ID,
+  background?: ReadonlyArray<RunningBackgroundItem>,
+): string {
+  if (!background || background.length === 0) return body
+  return `${body}${STILL_RUNNING}${background.map((item) => line(item, childSessionID)).join("\n")}`
+}
+
 /** One running background item as a list line, naming the session it runs in when that is not `owner`. */
 export function line(item: RunningBackgroundItem, owner: SessionSchema.ID) {
   const location = item.sessionID !== owner ? `, in ${item.sessionID}` : ""
@@ -92,13 +104,17 @@ export const deliver = Effect.fnUntraced(function* <E>(
     : input.status === "error"
       ? (input.error ?? "Subagent failed")
       : (input.output ?? input.error ?? "Subagent cancelled")
+  // AGENTS.md: a report says what the child left running. Only the model-facing tag says "running":
+  // the job and the message metadata keep the period's real status.
+  const state = status === "completed" && recovery.outstanding?.length ? "running" : status
+  const formatted = formatBody(body, recovery.childSessionID, recovery.outstanding)
   yield* sessions.synthetic({
     ...(input.notificationID ? { id: input.notificationID } : {}),
     sessionID: recovery.parentSessionID,
     description: recovery.description,
     text: BackgroundResult.render(
-      `kind="subagent" sessionID="${recovery.childSessionID}" state="${status}" description="${recovery.description}"`,
-      body,
+      `kind="subagent" sessionID="${recovery.childSessionID}" state="${state}" description="${recovery.description}"`,
+      formatted,
     ),
     metadata: { source: "subagent", childID: recovery.childSessionID, agent: recovery.agent, state: status },
   })

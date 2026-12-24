@@ -525,10 +525,10 @@ describe("SubagentReport joined settlement", () => {
       yield* execution.awaitIdle(child)
       const reports = yield* SessionInbox.list(database.db, parent)
       expect(reports).toHaveLength(1)
-      expect(text(reports[0])).toContain('state="completed"')
+      // AGENTS.md: the persistent shell outlives the report, so the report lists it.
+      expect(text(reports[0])).toContain('state="running"')
+      expect(text(reports[0])).toContain("Background work still running:\n- shell (sh_join_persistent): serve")
       expect(text(reports[0])).toContain("Persistent turn done")
-      expect(text(reports[0])).not.toContain("Background work still running:")
-      expect(text(reports[0])).not.toContain('state="running"')
       expect((yield* jobs.pendingBackground).filter((job) => job.id === child)).toEqual([])
       expect((yield* jobs.get(shell.id))?.status).toBe("running")
       yield* jobs.cancel(shell.id, { quiet: true })
@@ -570,7 +570,8 @@ describe("SubagentReport joined settlement", () => {
       expect(reports).toHaveLength(1)
       expect(text(reports[0])).toContain('state="error"')
       expect(text(reports[0])).toContain("Disconnected")
-      expect(text(reports[0])).not.toContain("Background work still running:")
+      // A failed turn reports at once, so the shell it left behind is listed.
+      expect(text(reports[0])).toContain("Background work still running:\n- shell (sh_join_failed): bun test")
       expect((yield* jobs.pendingBackground).filter((job) => job.id === child)).toEqual([])
       expect((yield* jobs.get(shell.id))?.status).toBe("running")
       yield* jobs.cancel(shell.id, { quiet: true })
@@ -859,7 +860,7 @@ describe("SubagentReport joined settlement", () => {
       const first = yield* SessionInbox.list(database.db, parent)
       expect(first).toHaveLength(1)
       expect(text(first[0])).toContain("Turn one")
-      expect(text(first[0])).not.toContain("Background work still running:")
+      expect(text(first[0])).toContain("Background work still running:\n- shell (sh_join_persist_wake): serve")
       expect((yield* jobs.get(shell.id))?.status).toBe("running")
 
       yield* Deferred.succeed(shellDone, undefined)
