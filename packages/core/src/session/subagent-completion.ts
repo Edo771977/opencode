@@ -23,11 +23,6 @@ export interface SyntheticSession<E = never> {
   }) => Effect.Effect<unknown, E>
 }
 
-export function text(message: SessionMessage.Info | undefined) {
-  if (message?.type !== "assistant") return NO_TEXT
-  return texts([message])
-}
-
 /** Joins the text of one or more assistant messages in order with a blank line, or NO_TEXT when none has text. */
 export function texts(messages: ReadonlyArray<SessionMessage.Info>) {
   return (
@@ -53,17 +48,6 @@ export const truncate = (value: string, max: number) => {
   return chars.length <= max ? value : `${chars.slice(0, max - 1).join("")}…`
 }
 
-const STILL_RUNNING = "\n\nBackground work still running:\n"
-
-export function formatBody(
-  body: string,
-  childSessionID: SessionSchema.ID,
-  background?: ReadonlyArray<RunningBackgroundItem>,
-): string {
-  if (!background || background.length === 0) return body
-  return `${body}${STILL_RUNNING}${background.map((item) => line(item, childSessionID)).join("\n")}`
-}
-
 /** One running background item as a list line, naming the session it runs in when that is not `owner`. */
 export function line(item: RunningBackgroundItem, owner: SessionSchema.ID) {
   const location = item.sessionID !== owner ? `, in ${item.sessionID}` : ""
@@ -74,22 +58,16 @@ export function line(item: RunningBackgroundItem, owner: SessionSchema.ID) {
   return `- subagent (${item.agent}, sessionID: ${item.childSessionID}): ${clean(item.description)}`
 }
 
-/**
- * Checks an answer against the fields its caller declared. Only the subagent's own answer is parsed;
- * the background work listed after it is reported after the fields, never mistaken for them.
- */
+/** Checks an answer against the fields its caller declared. */
 export function declared(
   output: string,
   fields: readonly SubagentOutput.Field[] | undefined,
   sessionID: SessionSchema.ID,
 ): { readonly ok: true; readonly text: string } | { readonly ok: false; readonly message: string } {
   if (!fields?.length) return { ok: true, text: output }
-  const split = output.lastIndexOf(STILL_RUNNING)
-  const answer = split < 0 ? output : output.slice(0, split)
-  const note = split < 0 ? undefined : output.slice(split + 2)
-  const parsed = SubagentOutput.parse(answer, fields)
-  if (!parsed.ok) return { ok: false, message: SubagentOutput.failure(sessionID, parsed.error, answer) }
-  return { ok: true, text: [JSON.stringify(parsed.value, null, 2), ...(note ? [note] : [])].join("\n\n") }
+  const parsed = SubagentOutput.parse(output, fields)
+  if (!parsed.ok) return { ok: false, message: SubagentOutput.failure(sessionID, parsed.error, output) }
+  return { ok: true, text: JSON.stringify(parsed.value, null, 2) }
 }
 
 export const deliver = Effect.fnUntraced(function* <E>(
@@ -98,7 +76,6 @@ export const deliver = Effect.fnUntraced(function* <E>(
   input: Pick<Job.Info, "status" | "output" | "error" | "notificationID"> & {
     recovery: Extract<Job.Recovery, { kind: "subagent" }>
   },
-  options?: { readonly join?: boolean },
 ) {
   if (input.status === "running") return
   const recovery = input.recovery
@@ -115,19 +92,13 @@ export const deliver = Effect.fnUntraced(function* <E>(
     : input.status === "error"
       ? (input.error ?? "Subagent failed")
       : (input.output ?? input.error ?? "Subagent cancelled")
-  // Under subagent_join reports list nothing, ever: no still-running list and no state="running".
-  const outstanding = options?.join ? [] : recovery.outstanding
-  // Older rows lack the snapshot. Replay their recorded job status and preserve the full report body.
-  // Only the model-facing tag says "running": the job and the message metadata keep the period's real status.
-  const state = status === "completed" && outstanding?.length ? "running" : status
-  const formatted = formatBody(body, recovery.childSessionID, outstanding)
   yield* sessions.synthetic({
     ...(input.notificationID ? { id: input.notificationID } : {}),
     sessionID: recovery.parentSessionID,
     description: recovery.description,
     text: BackgroundResult.render(
-      `kind="subagent" sessionID="${recovery.childSessionID}" state="${state}" description="${recovery.description}"`,
-      formatted,
+      `kind="subagent" sessionID="${recovery.childSessionID}" state="${status}" description="${recovery.description}"`,
+      body,
     ),
     metadata: { source: "subagent", childID: recovery.childSessionID, agent: recovery.agent, state: status },
   })
