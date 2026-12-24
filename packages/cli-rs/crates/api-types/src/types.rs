@@ -13298,9 +13298,6 @@ pub struct ExperimentalSpaceUnsubscribeInput {
     pub spaces: Vec<SpaceName>,
 }
 
-/// Output of `Client::experimental_location_scratch`.
-pub type ExperimentalLocationScratchOutput = LocationPublicRef;
-
 /// Input of `Client::shell_list`.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ShellListInput {
@@ -14917,8 +14914,6 @@ pub struct ConfigEntryDocumentInfoExperimental {
     pub rich_media: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mcp_apps: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub no_project: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sidebar_multi_select: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

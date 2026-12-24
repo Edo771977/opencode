@@ -1502,7 +1502,6 @@ declare module "opencode:plugin" {
       browser_stream_tunnel?: boolean
       rich_media?: boolean
       mcp_apps?: boolean
-      no_project?: boolean
       sidebar_multi_select?: boolean
       video_generate?: boolean | {
         model?: ConfigModelShort | {
@@ -5218,9 +5217,6 @@ declare module "opencode:plugin" {
           status?: "running" | "completed" | "error" | "cancelled"
           descendants?: boolean
         }) => Promise<JobInfo[]>
-      }
-      location: {
-        scratch: (input?: {}) => Promise<LocationPublicRef>
       }
       machine: {
         add: (input: {
