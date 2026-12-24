@@ -97,6 +97,15 @@ jobs:
       # Every crate's tests, even after one fails, so one run shows every failure.
       - name: Run tests
         run: bun run cargo test --locked --workspace --no-fail-fast
+      # Fork: a failing parity checkpoint writes the screen it saw to <temp>/opencode-parity; keep it to read the cause.
+      - name: Upload parity screens
+        if: failure() && runner.os == 'Linux'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: opencode-parity-${{ matrix.settings.name }}
+          path: /tmp/opencode-parity
+          if-no-files-found: ignore
+          retention-days: 7
       - name: Check drift
         if: runner.os == 'Linux'
         run: bun run check:drift
