@@ -123,20 +123,14 @@ describe("SubagentOutput.parse", () => {
 describe("SubagentCompletion.declared", () => {
   const child = Session.ID.make("ses_child")
   const answer = 'Done.\n```json\n{ "summary": "fixed", "files": ["a.ts"] }\n```'
-  const note = SubagentCompletion.formatBody("", child, [
-    { kind: "shell", sessionID: child, shellID: "shell-dev", command: "bun run dev" },
-  ]).trim()
 
-  test("parses only the answer and reports what was left running after the fields", () => {
-    const checked = SubagentCompletion.declared(`${answer}\n\n${note}`, fields, child)
-    expect(checked).toEqual({
-      ok: true,
-      text: `${JSON.stringify({ summary: "fixed", files: ["a.ts"] }, null, 2)}\n\n${note}`,
-    })
+  test("parses the answer into the declared fields", () => {
+    const checked = SubagentCompletion.declared(answer, fields, child)
+    expect(checked).toEqual({ ok: true, text: JSON.stringify({ summary: "fixed", files: ["a.ts"] }, null, 2) })
   })
 
-  test("names the session and quotes the answer, not the note, when the fields are missing", () => {
-    const checked = SubagentCompletion.declared(`I fixed it.\n\n${note}`, fields, child)
+  test("names the session and quotes the answer when the fields are missing", () => {
+    const checked = SubagentCompletion.declared("I fixed it.", fields, child)
     expect(checked).toEqual({
       ok: false,
       message:

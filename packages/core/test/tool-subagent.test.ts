@@ -19,6 +19,7 @@ import { Model } from "@opencode/core/model"
 import { Provider } from "@opencode/core/provider"
 import { AbsolutePath } from "@opencode/core/schema"
 import { Agent } from "@opencode/core/agent"
+import { CodeModeAgents } from "@opencode/core/codemode/agents"
 import { Job } from "@opencode/core/job"
 import { JobTable } from "@opencode/core/job/sql"
 import { KV } from "@opencode/core/kv"
@@ -242,27 +243,23 @@ const withSubagent = (location: Location.Ref) =>
     ).pipe(Effect.provide(locations.get(location)))
   })
 
-test("subagent_join wording simplifies idle wording while leaving flag-off unchanged", () => {
+test("subagent wording describes one report when the child goes idle", () => {
   const child = Session.ID.make("ses_wording_child")
-  const joined = SubagentTool.backgroundResult(child, false, true)
-  expect(joined.output).toContain(
+  const result = SubagentTool.backgroundResult(child)
+  expect(result.output).toContain(
     'The subagent is working in the background (sessionID: ses_wording_child). You will receive a <background-result kind="subagent"> message when it goes idle.',
   )
-  expect(joined.output).not.toContain("later round of work")
-  expect(SubagentTool.description(false, true)).toContain(
+  expect(result.output).not.toContain("later round of work")
+  expect(SubagentTool.description).toContain(
     'Subagents always run in the background: the call returns immediately with a sessionID, and you receive a `<background-result kind="subagent">` message when the child goes idle.',
   )
-  expect(SubagentTool.description(false, true)).not.toContain("each time the child goes idle")
-
-  const legacy = SubagentTool.backgroundResult(child, false)
-  expect(legacy.output).toContain("when it goes idle, and again after each later round of work.")
-  expect(SubagentTool.description(false)).toContain("each time the child goes idle, including after later work.")
+  expect(SubagentTool.description).not.toContain("each time the child goes idle")
 })
 
 describe("SubagentTool", () => {
-  // AGENTS.md: a subagent reported as idle must say what it left running. The child here answers and
-  // goes idle with a shell and a subagent of its own still running in the background, and one that
-  // already finished, which is not left running and is not mentioned.
+  // AGENTS.md: a subagent reported as idle must say what it left running. The report waits for the
+  // child's background work, except a persistent shell, which outlives it. The child here answers and
+  // goes idle with a persistent dev server still running.
   completionIt.live("says what a completed subagent left running in its own session", () =>
     tmpdirScoped().pipe(
       Effect.flatMap((dir) =>
@@ -281,26 +278,9 @@ describe("SubagentTool", () => {
             })
           yield* detach(
             "shell-dev",
-            { kind: "shell", sessionID: child.id, shellID: "shell-dev", command: "bun run dev" },
+            { kind: "shell", sessionID: child.id, shellID: "shell-dev", command: "bun run dev", persistent: true },
             Effect.never,
           )
-          yield* detach(
-            "grandchild",
-            {
-              kind: "subagent",
-              parentSessionID: child.id,
-              childSessionID: Session.ID.make("ses_grandchild"),
-              agent: "reviewer",
-              description: "audit dependencies",
-            },
-            Effect.never,
-          )
-          yield* detach(
-            "shell-done",
-            { kind: "shell", sessionID: child.id, shellID: "shell-done", command: "bun test" },
-            Effect.succeed("ok"),
-          )
-          yield* jobs.wait({ id: "shell-done" })
           yield* sessions.prompt({ sessionID: child.id, text: "work", resume: false })
 
           yield* subagents.start({
@@ -313,11 +293,10 @@ describe("SubagentTool", () => {
           const output = (yield* deliveredTo(parent.id, 1))[0] ?? ""
 
           expect(output).toContain(childText)
+          expect(output).toContain('state="running"')
           expect(output).toContain("Background work still running:")
           expect(output).toContain("- shell (shell-dev): bun run dev")
-          expect(output).toContain("- subagent (reviewer, sessionID: ses_grandchild): audit dependencies")
-          expect(output).not.toContain("bun test")
-          yield* Effect.all([jobs.cancel("shell-dev"), jobs.cancel("grandchild")], { discard: true })
+          yield* jobs.cancel("shell-dev")
         }),
       ),
     ),
@@ -1069,6 +1048,25 @@ describe("SubagentTool", () => {
               message: `Session ${unrelated.id} is not a child of the current session`,
             },
           })
+          // A closed Code Mode agent() child is refused before it is switched or prompted.
+          const closed = yield* sessions.create({
+            parentID: parent.id,
+            title: "closed review",
+            agent: Agent.ID.make("fallback"),
+            model: parentModel,
+          })
+          yield* sessions.setMetadata({
+            sessionID: closed.id,
+            metadata: CodeModeAgents.closedMetadata(closed.id, closed.metadata),
+          })
+          expect(yield* call(closed.id, "call-closed-child")).toEqual({
+            status: "error",
+            error: {
+              type: "tool.execution",
+              message: `Session ${closed.id} is a closed Code Mode agent() child and can't be continued. Start a new subagent instead (omit sessionID).`,
+            },
+          })
+          expect(yield* sessions.get(closed.id)).toMatchObject({ agent: "fallback", model: parentModel })
           expect(yield* call(switched.id, "call-switched-child")).toMatchObject({
             status: "completed",
             output: { status: "running" },
