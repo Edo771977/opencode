@@ -34,6 +34,7 @@ The last published release is `2.5.1`. Breaking changes since `2.5.1` are marked
 
 ### Changed
 
+- **Open Responses WebSocket:** deferred HTTP fallback body serialization (when auth does not read the body) and request compression (`zstd`/`gzip`) until a WebSocket turn actually falls back to HTTP, avoiding wasted CPU and retained buffers on successful WebSocket turns.
 - **OpenAI Chat hoisted tool attachments:** image, video, and audio attachments hoisted from tool results into the trailing `user` message now emit a preceding text part with the file's `name` (when non-empty) so parallel tool results remain distinguishable; PDF `file` parts continue to carry `file.filename` directly.
 - **OpenAI Chat streaming:** added a fast-path decoder for common SSE delta frames to reduce per-chunk CPU overhead.
 - **OpenAI Chat `systemUpdates`:** Chat Completions models declaring `capabilities.systemUpdates: true` (such as DeepSeek V4.1-Flash and DeepSeek V4-Pro) now emit mid-conversation system updates as standalone `role: "system"` messages (preserving prefix caches and deferring updates across pending tool calls).
@@ -59,6 +60,7 @@ The last published release is `2.5.1`. Breaking changes since `2.5.1` are marked
 
 ### Fixed
 
+- **Usage cost estimation:** apply merged `http.body` overlays (`service_tier` and `speed`) when estimating `usage.cost`, matching the sent request body and Rust.
 - **JSON encoding and Anthropic server tool results:** `encodeJson` now preserves native `JSON.stringify` errors and reports `undefined` clearly; omitted Anthropic server tool-result content is represented as `null` for stateless replay, matching Rust.
 - **Provider settings:** strip `accessToken` and `gatewayApiKey` from flat settings in `Provider.make` (matching `authToken`) so providers that do not consume those credentials never forward them as `native` options.
 - **Tool finalization and loop dispatch:** gated end-of-stream tool finalization (`openai-chat`, `mistral-chat`, and `open-responses` `response.completed`) and `ai.loop()` tool dispatch on a shared `stop | tool-calls` allowlist so truncated, content-filtered, and unrecognized finish reasons never emit or dispatch unconfirmed tool calls.
