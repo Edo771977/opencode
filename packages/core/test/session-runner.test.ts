@@ -9163,7 +9163,7 @@ describe("a step on another model than the session's", () => {
 // cents on the small one.
 // A budget ending is a last step: it keeps the tool definitions for the provider's cache and closes with the stop
 // prompt, while the step refuses tool calls.
-const endsOnBudget = (request: LLMRequest | undefined) => {
+const endsOnBudget = (request: TextRequest | undefined) => {
   const last = request?.messages.at(-1)
   return (
     request?.toolChoice === undefined &&
@@ -9195,7 +9195,7 @@ describe("an agent with a budget", () => {
     s.priced = true
     s.catalog = [catalogModel("small-model")]
   }
-  const sent = (request: LLMRequest | undefined) => JSON.stringify(request?.messages ?? [])
+  const sent = (request: TextRequest | undefined) => JSON.stringify(request?.messages ?? [])
   const notices = (s: Scenario) =>
     s.messages.pipe(
       Effect.map((messages) =>
