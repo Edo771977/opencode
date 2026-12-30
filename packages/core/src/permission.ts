@@ -365,18 +365,22 @@ const layer = Layer.effect(
             ),
           )
         : input.resources
+      // `evaluateAll` judges an empty list by the wildcard rules, which would ask for a named check no rule covers.
+      const decide = (policy: PermissionPolicy.Policy) =>
+        input.named && resources.length === 0
+          ? "allow"
+          : PermissionPolicy.evaluateAll(policy, input.action, resources, evaluationOptions)
       const base = PermissionPolicy.fromRules(rules)
       // Refused when the tool runs, not hidden from the request, so a side thread keeps the main session's tools and
       // with them its cached prompt prefix.
       if (configuration.side && SessionSide.refused(input.action, input.resources))
         return { effect: "deny" as const, message: SessionSide.refusal, policy: base }
-      if (PermissionPolicy.evaluateAll(base, input.action, resources, evaluationOptions) === "deny")
-        return { effect: "deny" as const, policy: base }
+      if (decide(base) === "deny") return { effect: "deny" as const, policy: base }
       const policy = ManagedPolicy.toolPolicy(statements, input, evaluationOptions)
       if (policy?.effect === "deny") return { effect: "deny" as const, message: policy.message, policy: base }
       const saveDenied = ManagedPolicy.saveDenied(statements, input, evaluationOptions)
       const effective = saveDenied ? base : PermissionPolicy.fallback(base, PermissionPolicy.fromRules(savedOnes))
-      const effect = PermissionPolicy.evaluateAll(effective, input.action, resources, evaluationOptions)
+      const effect = decide(effective)
       const event = yield* hooks.trigger("permission", "evaluate", {
         sessionID: input.sessionID,
         agent: input.agent,
