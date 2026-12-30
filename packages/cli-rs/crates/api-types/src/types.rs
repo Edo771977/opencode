@@ -554,14 +554,6 @@ pub struct PluginListOutput {
 pub struct PluginGuiInput {
     pub location: Option<LocationQueryInput>,
     pub id: PluginID,
-    pub include: Option<String>,
-    pub revision: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-pub struct PluginGuiFile {
-    pub path: String,
-    pub content: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -570,10 +562,6 @@ pub struct PluginGuiBundle {
     pub manifest: String,
     pub revision: String,
     pub options: IndexMap<String, serde_json::Value>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub files: Option<Vec<PluginGuiFile>>,
-    #[serde(rename = "filesError", default, skip_serializing_if = "Option::is_none")]
-    pub files_error: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -600,6 +588,13 @@ pub struct PluginCheckOutput {
 pub struct PluginUpdateInput {
     pub location: Option<LocationQueryInput>,
     pub targets: Vec<String>,
+}
+
+/// Input of `Client::experimental_plugin_gui_bundle`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ExperimentalPluginGuiBundleInput {
+    pub plugin_id: PluginID,
+    pub location: Option<LocationQueryInput>,
 }
 
 literal_enum! {
@@ -3139,6 +3134,44 @@ pub struct SessionTransferData {
 
 /// Output of `Client::experimental_session_export`.
 pub type ExperimentalSessionExportOutput = SessionTransferData;
+
+/// Input of `Client::experimental_session_side_create`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ExperimentalSessionSideCreateInput {
+    pub session_id: SessionID,
+    pub question: String,
+}
+
+/// Output of `Client::experimental_session_side_create`.
+pub type ExperimentalSessionSideCreateOutput = SessionInfo;
+
+/// Input of `Client::experimental_session_side_list`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ExperimentalSessionSideListInput {
+    pub session_id: SessionID,
+}
+
+/// Output of `Client::experimental_session_side_list`.
+pub type ExperimentalSessionSideListOutput = Vec<SessionInfo>;
+
+/// Input of `Client::experimental_session_side_metadata`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ExperimentalSessionSideMetadataInput {
+    pub session_id: SessionID,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct ExperimentalSessionSideMetadataOutput2 {
+    #[serde(rename = "mainSessionID")]
+    pub main_session_id: SessionID,
+    #[serde(default, deserialize_with = "crate::de::double_option", skip_serializing_if = "Option::is_none")]
+    pub agent: Option<Option<AgentID>>,
+    #[serde(default, deserialize_with = "crate::de::double_option", skip_serializing_if = "Option::is_none")]
+    pub model: Option<Option<ModelRef>>,
+}
+
+/// Output of `Client::experimental_session_side_metadata`.
+pub type ExperimentalSessionSideMetadataOutput = Option<ExperimentalSessionSideMetadataOutput2>;
 
 /// Input of `Client::experimental_session_skill`.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -5755,6 +5788,15 @@ ModelCacheFormat {
 }
 
 literal_enum! {
+/// `Model.ToolUpdate`
+ModelToolUpdate {
+    Add => "add",
+    Remove => "remove",
+    Replace => "replace",
+}
+}
+
+literal_enum! {
 /// `Model.MediaInput`
 ModelMediaInput {
     Assets => "assets",
@@ -5789,6 +5831,8 @@ pub struct ModelCompatibility {
     pub supports_effort_updates: Option<bool>,
     #[serde(rename = "supportsSystemUpdates", default, skip_serializing_if = "Option::is_none")]
     pub supports_system_updates: Option<bool>,
+    #[serde(rename = "supportsToolUpdates", default, skip_serializing_if = "Option::is_none")]
+    pub supports_tool_updates: Option<Vec<ModelToolUpdate>>,
     #[serde(rename = "mediaInput", default, skip_serializing_if = "Option::is_none")]
     pub media_input: Option<ModelMediaInput>,
 }
@@ -14901,8 +14945,6 @@ pub struct ConfigEntryDocumentInfoExperimental {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_overlay: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub opencode_api: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sqlite_fts: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub portkey: Option<bool>,
@@ -14916,6 +14958,10 @@ pub struct ConfigEntryDocumentInfoExperimental {
     pub mcp_apps: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sidebar_multi_select: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub side_threads: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_gui_plugins: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub video_generate: Option<ConfigEntryDocumentInfoExperimentalVideoGenerate>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -15074,6 +15120,8 @@ pub struct ExperimentalConfigUpdateInputAgentsValue {
 pub struct ExperimentalConfigUpdateInputExperimental {
     #[serde(default, deserialize_with = "crate::de::double_option", skip_serializing_if = "Option::is_none")]
     pub mcp_apps: Option<Option<bool>>,
+    #[serde(default, deserialize_with = "crate::de::double_option", skip_serializing_if = "Option::is_none")]
+    pub remote_gui_plugins: Option<Option<bool>>,
 }
 
 /// Input of `Client::experimental_config_update`.

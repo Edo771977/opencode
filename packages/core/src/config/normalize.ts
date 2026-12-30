@@ -2,7 +2,7 @@ export * as ConfigNormalize from "./normalize.js"
 
 import { isDeepStrictEqual } from "node:util"
 import { isRecord } from "@opencode/util/record"
-import { Option, Schema } from "effect"
+import { Option, Result, Schema, SchemaIssue } from "effect"
 import { Info } from "@opencode/schema/config"
 import { ConfigAgent } from "@opencode/schema/config/agent"
 import { ConfigCommand } from "@opencode/schema/config/command"
@@ -54,6 +54,7 @@ const unsupportedExperimental = [
 const unsupportedProvider = ["id", "whitelist", "blacklist"] as const
 const unsupportedModel = ["release_date", "attachment", "reasoning", "temperature", "experimental"] as const
 const LegacyAutoupdate = Schema.Literals([true, false, "notify"])
+const formatIssue = SchemaIssue.makeFormatterStandardSchemaV1()
 
 export function normalize(input: unknown): Result {
   if (!isRecord(input))
@@ -866,9 +867,9 @@ function decodeValue<S extends Schema.Codec<unknown, unknown, never, never>>(
   path: string[],
   diagnostics: Diagnostic[],
 ) {
-  const decoded = decodeOption(schema, value)
-  if (Option.isSome(decoded)) return decoded.value
-  invalid(path, diagnostics)
+  const decoded = Schema.decodeUnknownResult(schema, options)(value)
+  if (Result.isSuccess(decoded)) return decoded.success
+  invalid(path, diagnostics, decoded.failure)
   return undefined
 }
 
@@ -878,9 +879,15 @@ function decodeEncoded<S extends Schema.Codec<unknown, unknown, never, never>>(
   path: string[],
   diagnostics: Diagnostic[],
 ) {
-  const encoded = decodeQuietly(schema, value)
-  if (encoded === undefined) invalid(path, diagnostics)
-  return encoded
+  const decoded = Schema.decodeUnknownResult(schema, options)(value)
+  if (Result.isFailure(decoded)) {
+    invalid(path, diagnostics, decoded.failure)
+    return undefined
+  }
+  const encoded = Schema.encodeUnknownOption(schema, options)(decoded.success)
+  if (Option.isSome(encoded)) return plain(encoded.value)
+  invalid(path, diagnostics)
+  return undefined
 }
 
 function decodeQuietly<S extends Schema.Codec<unknown, unknown, never, never>>(schema: S, value: unknown) {
@@ -975,8 +982,23 @@ function dropFallback(target: Record<string, unknown>, key: string, path: string
   diagnostics.push({ kind: "invalid", path, message: "dropped the legacy value a malformed setting overrides" })
 }
 
-function invalid(path: string[], diagnostics: Diagnostic[]) {
-  diagnostics.push({ kind: "invalid", path, message: "skipped malformed recognized value" })
+// Name the fields that failed inside a skipped value, so a single bad nested field doesn't hide why the whole entry
+// vanished. Only keys are reported, never values, which may hold secrets.
+function invalid(path: string[], diagnostics: Diagnostic[], error?: Schema.SchemaError) {
+  const fields = new Set(
+    (error ? formatIssue(error.issue).issues : []).flatMap((issue) =>
+      issue.path?.length
+        ? [issue.path.map((segment) => String(typeof segment === "object" ? segment.key : segment)).join(".")]
+        : [],
+    ),
+  )
+  diagnostics.push({
+    kind: "invalid",
+    path,
+    message: fields.size
+      ? `skipped malformed recognized value (invalid ${fields.size === 1 ? "field" : "fields"} ${[...fields].join(", ")})`
+      : "skipped malformed recognized value",
+  })
 }
 
 function conflict(path: string[], diagnostics: Diagnostic[]) {
