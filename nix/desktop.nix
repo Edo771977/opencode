@@ -484,6 +484,10 @@ rustPlatform.buildRustPackage (finalAttrs: {
     chmod -R u+w "$TMPDIR/ghostty-src" "$TMPDIR/ghostty-vt-cache"
     export GHOSTTY_SOURCE_DIR="$TMPDIR/ghostty-src"
     export GHOSTTY_VT_CACHE_DIR="$TMPDIR/ghostty-vt-cache"
+
+    # nixpkgs' cargoSetupHook exports 1 here, which needs a system AWS-LC. Build the crate's own source instead, so
+    # AWS_LC_SYS_NO_JITTER_ENTROPY from .cargo/config.toml still applies.
+    export AWS_LC_SYS_USE_SYSTEM=0
   '';
 
   postInstall =
