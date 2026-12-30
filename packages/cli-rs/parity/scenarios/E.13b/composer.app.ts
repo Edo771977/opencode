@@ -62,7 +62,7 @@ export default defineApp({
     { checkpoint: "subagents", until: "Subagents", deviation: [{ file: "X04-subagents-view", cells: 2712 }] },
     { keys: ["down"] },
     { checkpoint: "next", until: "Check the tests", deviation: [{ file: "X04-subagents-view", cells: 2712 }] },
-    // Ctrl+A puts TypeScript's selection back on the first row, and Rust's popup keeps it: both open ses_c1.
+    // Step back to ses_c1 before toggling: Rust's popup preserves selection across ctrl+a, while TS resets to row 0.
     { keys: ["up"] },
     { keys: ["ctrl+a"] },
     { checkpoint: "inactive", until: "show active", deviation: [{ file: "X04-subagents-view", cells: 2712 }] },
