@@ -15,6 +15,6 @@
   "nodeModules": {
     "aarch64-darwin": "sha256-SnfPjJ858AAJQcvJo9n0dU6nr6DLp7AXDmzFyjd7nA8=",
     "aarch64-linux": "sha256-K4ywK78dkK9GFhsK2qw12B/dHxCLTRPKPjb+izfhHSQ=",
-    "x86_64-linux": "sha256-r7QPBRxCTndBQTh4c0azoR8xSQrCE1RA0Zu1wUioyok="
+    "x86_64-linux": "sha256-UIu2h60QILpo3vyWUFr8GXx50jCX3xVJ1JIgoaQz7pE="
   }
 }
