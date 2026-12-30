@@ -373,6 +373,28 @@ describe("ConfigNormalize", () => {
     expect(JSON.stringify(result.diagnostics)).not.toContain("TOPSECRET")
   })
 
+  test("names the malformed field of a skipped provider", () => {
+    const result = normalized({
+      providers: {
+        local: {
+          models: {
+            "some-model": {
+              variants: { low: { settings: { reasoningEffort: "low" } } },
+            },
+          },
+        },
+      },
+    })
+    expect(result.encoded).not.toHaveProperty("providers.local")
+    expect(result.diagnostics).toEqual([
+      {
+        kind: "invalid",
+        path: ["providers", "local"],
+        message: "skipped malformed recognized value (invalid field models.some-model.variants)",
+      },
+    ])
+  })
+
   // Permissions recover differently in this fork: a malformed rule becomes a deny in its place, see
   // "denies what a malformed permission rule covers, in its place".
   test("recovers list items for skills, instructions, and permissions", () => {
