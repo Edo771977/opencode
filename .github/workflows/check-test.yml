@@ -176,11 +176,14 @@ jobs:
             GITHUB_ACTIONS=false bun turbo test "${filters[@]}" --concurrency=$concurrency --continue=dependencies-successful 2>&1 | tee "$log"
             exit 0
           fi
-          if [ "$AFFECTED" = "true" ]; then
-            GITHUB_ACTIONS=false bun turbo test --affected --concurrency=$concurrency --continue=dependencies-successful 2>&1 | tee "$log"
-            exit 0
-          fi
-          GITHUB_ACTIONS=false bun turbo test --concurrency=$concurrency --continue=dependencies-successful 2>&1 | tee "$log"
+          scope=()
+          if [ "$AFFECTED" = "true" ]; then scope+=(--affected); fi
+          # The sdk suite boots whole servers under five- and ten-second waits. Next to the cli suite, which starts
+          # many processes, it took two to five times as long and missed them, so it runs last and alone.
+          status=0
+          GITHUB_ACTIONS=false bun turbo test "${scope[@]}" --filter='!@opencode/sdk' --concurrency=$concurrency --continue=dependencies-successful 2>&1 | tee "$log" || status=$?
+          GITHUB_ACTIONS=false bun turbo test "${scope[@]}" --filter=@opencode/sdk --concurrency=$concurrency --continue=dependencies-successful 2>&1 | tee -a "$log" || status=$?
+          exit $status
         env:
           OPENCODE_EXPERIMENTAL_DISABLE_FILEWATCHER: ${{ runner.os == 'Windows' && 'true' || 'false' }}
           PACKAGES: ${{ inputs.packages }}
